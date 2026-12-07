@@ -52,8 +52,10 @@ Five constraints shape this.
    ranked candidates. `suggestion.resolved` records what the person did: `accepted`, `changed`
    (they picked someone else, and whom), or `declined`, with a reason of `wrong_person`,
    `no_review_needed`, `later`, or `other`. Only `wrong_person` and `changed` count against a
-   candidate. A `suggestion_stats` projection per user and kind feeds decision 4, and
-   `relay replay` rebuilds it.
+   candidate. A `suggestion_stats` projection per user, kind, and requester feeds decision 4,
+   and `relay replay` rebuilds it. The counts are shared by the team, so each requester's outcomes
+   count only up to a cap for or against one person: nobody can bury a colleague's ranking by
+   declining them over and over.
 6. **The watcher records changed paths, and sees drafts for overlap only.** `pr.opened` carries the
    changed paths, and a new `pr.updated` event is written when that set changes. Draft pull
    requests are tracked for overlap and still left out of standups and digests.

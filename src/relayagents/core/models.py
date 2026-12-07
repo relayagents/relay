@@ -252,11 +252,17 @@ class SuggestionRow(Base):
 
 
 class SuggestionStatRow(Base):
-    """How often a person's suggestions were taken up, per kind. Scales their ranking (ADR-0014)."""
+    """How often a person's suggestions were taken up, per kind and per person who asked.
+
+    Scales their ranking (ADR-0014). Kept per requester so that one teammate's outcomes can be
+    counted only up to a cap: the counts are shared by the team, and nobody should be able to
+    bury a colleague by declining them over and over.
+    """
 
     __tablename__ = "suggestion_stats"
 
     user_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     kind: Mapped[str] = mapped_column(String(16), primary_key=True)
+    requester: Mapped[str] = mapped_column(String(64), primary_key=True)
     accepted: Mapped[int] = mapped_column(Integer, default=0)
     rejected: Mapped[int] = mapped_column(Integer, default=0)

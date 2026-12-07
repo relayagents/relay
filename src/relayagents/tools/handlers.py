@@ -484,7 +484,9 @@ async def suggest(ctx: ToolContext, inp: SuggestInput) -> SuggestOutput:
                 },
                 commits_by_user=commits,
                 total_commits=sum(inp.authors.values()),
-                stats=await suggestion_stats(session, inp.kind),
+                stats=await suggestion_stats(
+                    session, inp.kind, cap=ctx.settings.suggest_outcome_cap
+                ),
                 requester=ctx.user_id,
                 w_ownership=ctx.settings.suggest_weight_ownership,
                 w_familiarity=ctx.settings.suggest_weight_familiarity,

@@ -20,6 +20,7 @@ x-relay-env: &relay-env
   RELAY_SUGGEST_WEIGHT_OWNERSHIP: ${RELAY_SUGGEST_WEIGHT_OWNERSHIP:-1.0}     # reviewer ranking (docs/suggestions.md)
   RELAY_SUGGEST_WEIGHT_FAMILIARITY: ${RELAY_SUGGEST_WEIGHT_FAMILIARITY:-1.0}
   RELAY_SUGGEST_OUTCOME_PRIOR: ${RELAY_SUGGEST_OUTCOME_PRIOR:-5.0}
+  RELAY_SUGGEST_OUTCOME_CAP: ${RELAY_SUGGEST_OUTCOME_CAP:-5}
 
 # The team model key. Extraction, embeddings, digests, graph: workers only.
 x-team-keys: &team-keys

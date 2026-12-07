@@ -58,10 +58,11 @@ async def _resolved(
     *,
     chosen: str | None = None,
     reason: str | None = None,
+    requester: str = "ada",
 ) -> None:
     ev = Event.new(
         SuggestionResolved(suggestion_id=sid, outcome=outcome, chosen=chosen, reason=reason),  # type: ignore[arg-type]
-        actor=Actor.agent("ada.claude-code"),
+        actor=Actor.agent(f"{requester}.claude-code"),
         source="api",
         thread_id=sid,
     )
@@ -131,6 +132,32 @@ async def test_suggestion_without_candidates_has_no_top_candidate(services: Serv
         assert await projections.suggestion_stats(session, "review") == {}
 
 
+async def test_one_requester_counts_only_so_far_against_one_person(services: Services) -> None:
+    # Counts are shared by the team, so one teammate must not be able to bury another by
+    # declining them over and over. Each requester's outcomes count up to a cap per person.
+    async with services.db.session() as session:
+        for i in range(8):
+            await _made(session, f"sug_a{i}", "grace")
+            await _resolved(session, f"sug_a{i}", "declined", reason="wrong_person")
+        for i in range(2):
+            await _made(session, f"sug_l{i}", "grace", requester="linus")
+            await _resolved(
+                session, f"sug_l{i}", "declined", reason="wrong_person", requester="linus"
+            )
+        for i in range(7):
+            await _made(session, f"sug_ok{i}", "grace")
+            await _resolved(session, f"sug_ok{i}", "accepted", chosen="grace")
+        await session.commit()
+
+        assert await projections.suggestion_stats(session, "review") == {"grace": (7, 10)}
+        assert await projections.suggestion_stats(session, "review", cap=5) == {"grace": (5, 7)}
+        assert await projections.suggestion_stats(session, "review", cap=1) == {"grace": (1, 2)}
+
+        await projections.rebuild(session, EventStore(session))
+        await session.commit()
+        assert await projections.suggestion_stats(session, "review", cap=5) == {"grace": (5, 7)}
+
+
 # ---- scoring --------------------------------------------------------------------------------
 
 WEIGHTS = {"w_ownership": 1.0, "w_familiarity": 1.0, "prior": 5.0}
@@ -142,6 +169,9 @@ def test_scoring_settings_defaults_and_bounds(settings: Settings) -> None:
         settings.suggest_weight_familiarity,
         settings.suggest_outcome_prior,
     ) == (1.0, 1.0, 5.0)
+    assert settings.suggest_outcome_cap == 5
+    with pytest.raises(ValidationError):
+        Settings(suggest_outcome_cap=0, _env_file=None)  # type: ignore[call-arg]
     # A prior of zero would divide by zero for someone with no history.
     with pytest.raises(ValidationError):
         Settings(suggest_outcome_prior=0, _env_file=None)  # type: ignore[call-arg]
@@ -728,3 +758,20 @@ async def test_suggest_reports_matching_that_takes_too_long(
         " policy files for very long wildcard patterns"
     )
     assert await _events(client, bound["ada"]["human"], "suggestion.made") == []
+
+
+async def test_one_teammate_cannot_bury_another(client: httpx.AsyncClient, bound: Team) -> None:
+    agent = bound["ada"]["agent"]
+    for _ in range(12):
+        sid = (await _suggest_ok(client, agent))["suggestion_id"]
+        r = await client.post(
+            RESOLVE,
+            json={"suggestion_id": sid, "outcome": "declined", "reason": "wrong_person"},
+            headers=auth(agent),
+        )
+        assert r.status_code == 200, r.text
+    # Twelve declines by one person count as five, for her and for everyone else who asks.
+    for who in ("ada", "linus"):
+        out = await _suggest_ok(client, bound[who]["agent"])
+        assert [(c["user"], c["score"]) for c in out["candidates"]] == [("grace", 0.5)], who
+        assert out["candidates"][0]["reasons"][-1] == "earlier suggestions accepted 0 of 5 times"

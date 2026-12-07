@@ -119,18 +119,22 @@ async def _apply_resolution(session: AsyncSession, p: SuggestionResolved, event:
     row.resolved_at = event.ts
     top = row.top_candidate
     if p.outcome in ("accepted", "changed") and p.chosen:
-        (await _stat(session, p.chosen, row.kind)).accepted += 1
+        (await _stat(session, p.chosen, row.kind, row.requester)).accepted += 1
     passed_over = (p.outcome == "changed" and top != p.chosen) or (
         p.outcome == "declined" and p.reason == "wrong_person"
     )
     if top and passed_over:
-        (await _stat(session, top, row.kind)).rejected += 1
+        (await _stat(session, top, row.kind, row.requester)).rejected += 1
 
 
-async def _stat(session: AsyncSession, user_id: str, kind: str) -> SuggestionStatRow:
-    row = await session.get(SuggestionStatRow, (user_id, kind))
+async def _stat(
+    session: AsyncSession, user_id: str, kind: str, requester: str
+) -> SuggestionStatRow:
+    row = await session.get(SuggestionStatRow, (user_id, kind, requester))
     if row is None:
-        row = SuggestionStatRow(user_id=user_id, kind=kind, accepted=0, rejected=0)
+        row = SuggestionStatRow(
+            user_id=user_id, kind=kind, requester=requester, accepted=0, rejected=0
+        )
         session.add(row)
         await session.flush()
     return row
@@ -195,10 +199,23 @@ async def distinct_topics(session: AsyncSession, *, limit: int = 500) -> list[st
     return [t for t, _ in (await session.execute(stmt)).all()]
 
 
-async def suggestion_stats(session: AsyncSession, kind: str) -> dict[str, tuple[int, int]]:
-    """``user_id -> (accepted, rejected)`` for one kind of suggestion."""
+async def suggestion_stats(
+    session: AsyncSession, kind: str, *, cap: int | None = None
+) -> dict[str, tuple[int, int]]:
+    """``user_id -> (accepted, rejected)`` for one kind of suggestion, across the team.
+
+    With ``cap``, each requester's outcomes count at most that many times for, and that many
+    times against, one person. Ranking uses the capped totals; without ``cap`` the totals are raw.
+    """
     rows = await session.scalars(select(SuggestionStatRow).where(SuggestionStatRow.kind == kind))
-    return {r.user_id: (r.accepted, r.rejected) for r in rows.all()}
+    totals: dict[str, tuple[int, int]] = {}
+    for r in rows.all():
+        accepted, rejected = totals.get(r.user_id, (0, 0))
+        totals[r.user_id] = (
+            accepted + (r.accepted if cap is None else min(r.accepted, cap)),
+            rejected + (r.rejected if cap is None else min(r.rejected, cap)),
+        )
+    return totals
 
 
 def utcnow() -> datetime:

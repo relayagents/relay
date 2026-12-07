@@ -38,6 +38,7 @@ def upgrade() -> None:
         "suggestion_stats",
         sa.Column("user_id", sa.String(64), primary_key=True),
         sa.Column("kind", sa.String(16), primary_key=True),
+        sa.Column("requester", sa.String(64), primary_key=True),
         sa.Column("accepted", sa.Integer(), nullable=False),
         sa.Column("rejected", sa.Integer(), nullable=False),
     )

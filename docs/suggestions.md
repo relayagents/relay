@@ -76,11 +76,17 @@ Files on the ignore list are left out of the count. `factor` is 1 for someone wi
 falls slowly, so a few declines do not bury anyone: with the default prior of 5, five suggestions
 passed over and none accepted halve a score.
 
+`accepted` and `rejected` are team totals, with one limit: each teammate's outcomes count at most
+`RELAY_SUGGEST_OUTCOME_CAP` times for, and that many times against, one person. The counts are
+shared by the team, so without the limit one person could bury a colleague's ranking for everyone
+by declining them over and over. With the defaults, one teammate can at most halve another's score.
+
 | Setting | Default | Meaning |
 |---|---|---|
 | `RELAY_SUGGEST_WEIGHT_OWNERSHIP` | `1.0` | weight of owning the changed files |
 | `RELAY_SUGGEST_WEIGHT_FAMILIARITY` | `1.0` | weight of recent commits to them |
 | `RELAY_SUGGEST_OUTCOME_PRIOR` | `5.0` | higher means past outcomes matter less |
+| `RELAY_SUGGEST_OUTCOME_CAP` | `5` | the most one teammate's outcomes count for or against one person |
 
 ## What Relay learns from outcomes
 
@@ -99,8 +105,8 @@ Accepting anyone but the top suggestion is recorded as `changed`. The person who
 the one picked.
 
 Suggestions and outcomes are the events `suggestion.made` and `suggestion.resolved`. The counts
-live in the `suggestion_stats` projection, which `relay replay --rebuild-projections` rebuilds
-from the log.
+live in the `suggestion_stats` projection, one row per person, kind, and requester, which
+`relay replay --rebuild-projections` rebuilds from the log.
 
 ## `.relay/policy.toml`
 
@@ -129,8 +135,13 @@ a misspelled `mode` must not leave suggestions switched on.
   user, which each person sets and nothing verifies yet (#27), and git author emails can be
   forged. That is good enough to rank a suggestion a person will read. It is not proof of who
   someone is, and nothing else in Relay should treat it as one.
-- **Acceptance counts are shared by the team.** Any member's outcomes move a teammate's ranking
-  for everyone. Each one is an attributed event in the log, so it can be audited and replayed.
-- **Limits.** A policy file is at most 20000 characters and a pattern at most 512. One call may
-  ask for at most 250000 pattern matches, counted as (CODEOWNERS rules + ignore patterns) ×
-  changed files; past that Relay says how many paths to send instead.
+- **Acceptance counts are shared by the team.** A member's outcomes move a teammate's ranking for
+  everyone, up to the cap above. Each one is an attributed event in the log, so it can be audited
+  and replayed.
+- **Limits.** A policy file is at most 20000 characters and a pattern at most 512; a CODEOWNERS
+  line with a longer pattern is skipped. One call may ask for at most 250000 pattern matches,
+  counted as (CODEOWNERS rules + ignore patterns) × changed files, and past that Relay says how
+  many paths to send instead. Matching also stops after two seconds of CPU time, which only a
+  file written to be slow should reach.
+- **Paths.** `git diff --name-only` output passed as one string, a path per line, is split into
+  paths. A path given twice counts once.

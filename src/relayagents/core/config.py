@@ -101,6 +101,14 @@ class Settings(BaseSettings):
             "suggestions and none accepted halve their score. Must be above zero."
         ),
     )
+    suggest_outcome_cap: int = Field(
+        default=5,
+        ge=1,
+        description=(
+            "The most one teammate's outcomes count for, and against, one person. Counts are "
+            "shared by the team, so this keeps anyone from burying a colleague's ranking."
+        ),
+    )
 
     @property
     def is_sqlite(self) -> bool:
