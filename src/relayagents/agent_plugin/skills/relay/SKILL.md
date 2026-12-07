@@ -57,8 +57,9 @@ own initiative.
 
 One `report` per finished piece of work: a fix landed, a PR opened, an item done, or a blocker the
 team should know about. One or two sentences, with `link` and `item_id` when you have them;
-`close_item: true` only when the item is done. Tell your human what you reported. Report only
-work in this project, and never include secrets or private file contents.
+`close_item: true` only when the item is done and assigned to your human (Relay refuses to close
+a teammate's item). Tell your human what you reported. Report only work in this project, and never
+include secrets or private file contents.
 
 ## Approvals follow where the request came from
 

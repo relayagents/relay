@@ -439,3 +439,212 @@ async def test_minted_tokens_never_exceed_the_minting_tokens_scopes(  # type: ig
     assert r.status_code == 200, r.text
     token = (await client.get(f"/v1/auth/device/{d['device_code']}")).json()["token"]
     assert await scopes_of(auth(token)) == ["events:read"]
+
+
+async def _create_item(
+    client: httpx.AsyncClient, tok: str, item_id: str, assignee: str | None
+) -> None:
+    payload = {"type": "action_item.created", "item_id": item_id, "title": "Ship the cache"}
+    if assignee is not None:
+        payload["assignee"] = assignee
+    r = await client.post("/v1/events", json={"payload": payload}, headers=auth(tok))
+    assert r.status_code == 201, r.text
+
+
+async def _non_audit_events(services) -> int:  # type: ignore[no-untyped-def]
+    from sqlalchemy import func, select
+
+    from relayagents.core.models import EventRow
+
+    async with services.db.session() as session:
+        # tool.called / tool.result audit the refused call, as they should; count the rest.
+        q = select(func.count()).select_from(EventRow).where(~EventRow.type.like("tool.%"))
+        return int(await session.scalar(q) or 0)
+
+
+async def test_cannot_close_a_teammates_item(client: httpx.AsyncClient, services, team) -> None:  # type: ignore[no-untyped-def]
+    # #32: report --close-item closed any item, as long as it existed.
+    await _create_item(client, team["ada"]["human"], "item_g", "grace")
+    before = await _non_audit_events(services)
+    for tok in (team["linus"]["agent"], team["linus"]["human"]):
+        r = await client.post(
+            f"{TOOLS_PREFIX}/report",
+            json={"text": "done", "item_id": "item_g", "close_item": True},
+            headers=auth(tok),
+        )
+        assert r.status_code == 400 and "assigned to grace" in r.json()["detail"], r.text
+    assert await _non_audit_events(services) == before  # neither the report nor a closure
+    r = await client.post(f"{TOOLS_PREFIX}/items", json={}, headers=auth(team["ada"]["human"]))
+    assert "item_g" in {i["id"] for i in r.json()["items"]}  # still open
+    # reporting progress on someone else's item, without closing it, stays allowed
+    r = await client.post(
+        f"{TOOLS_PREFIX}/report",
+        json={"text": "paired with grace on it", "item_id": "item_g"},
+        headers=auth(team["linus"]["agent"]),
+    )
+    assert r.status_code == 200 and r.json()["closed_item_id"] is None
+    # the assignee's human (not only their agent) may close it
+    r = await client.post(
+        f"{TOOLS_PREFIX}/report",
+        json={"text": "shipped", "item_id": "item_g", "close_item": True},
+        headers=auth(team["grace"]["human"]),
+    )
+    assert r.status_code == 200 and r.json()["closed_item_id"] == "item_g"
+
+
+async def test_an_unassigned_item_can_be_closed_by_anyone(client: httpx.AsyncClient, team) -> None:  # type: ignore[no-untyped-def]
+    await _create_item(client, team["ada"]["human"], "item_u", None)
+    r = await client.post(
+        f"{TOOLS_PREFIX}/report",
+        json={"text": "took care of it", "item_id": "item_u", "close_item": True},
+        headers=auth(team["linus"]["agent"]),
+    )
+    assert r.status_code == 200 and r.json()["closed_item_id"] == "item_u"
+
+
+async def _ask(client: httpx.AsyncClient, tok: str, user: str, thread_id: str | None = None):  # type: ignore[no-untyped-def]
+    body = {"user": user, "question": "status?"}
+    if thread_id is not None:
+        body["thread_id"] = thread_id
+    return await client.post(f"{TOOLS_PREFIX}/ask", json=body, headers=auth(tok))
+
+
+async def test_cannot_ask_into_a_thread_you_are_not_part_of(
+    client: httpx.AsyncClient, services, team
+) -> None:  # type: ignore[no-untyped-def]
+    # #31: ask took any caller-chosen thread_id, so a caller could post into someone else's
+    # conversation, or into a thread that is not a conversation at all (a meeting, tokens:<user>).
+    thread = (await _ask(client, team["ada"]["agent"], "grace")).json()["thread_id"]
+    before = await _non_audit_events(services)
+    for foreign in (thread, "tokens:grace", "user:grace", "thr_made_up"):
+        r = await _ask(client, team["linus"]["agent"], "grace", foreign)
+        assert (
+            r.status_code == 400 and "not a conversation you are part of" in r.json()["detail"]
+        ), (foreign, r.text)
+    assert await _non_audit_events(services) == before
+    # the same id through the A2A binding, as a new task in that context
+    send = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "message/send",
+        "params": {"message": {"role": "user", "contextId": thread, "parts": [{"text": "hi"}]}},
+    }
+    r = await client.post(
+        "/a2a/agents/grace.hermes", json=send, headers=auth(team["linus"]["agent"])
+    )
+    assert "not a conversation you are part of" in r.json()["error"]["message"]
+    assert await _non_audit_events(services) == before
+
+
+async def test_participants_can_continue_a_thread(client: httpx.AsyncClient, team) -> None:  # type: ignore[no-untyped-def]
+    thread = (await _ask(client, team["ada"]["agent"], "grace")).json()["thread_id"]
+    # the person asked may reply in it, from their human token too
+    r = await _ask(client, team["grace"]["human"], "ada", thread)
+    assert r.status_code == 200 and r.json()["thread_id"] == thread, r.text
+    # the asker may bring someone else in
+    r = await _ask(client, team["ada"]["human"], "linus", thread)
+    assert r.status_code == 200 and r.json()["thread_id"] == thread, r.text
+    # who then takes part, and may continue it through the A2A binding as well
+    send = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "message/send",
+        "params": {"message": {"role": "user", "contextId": thread, "parts": [{"text": "hi"}]}},
+    }
+    r = await client.post(
+        "/a2a/agents/grace.hermes", json=send, headers=auth(team["linus"]["agent"])
+    )
+    assert r.json()["result"]["contextId"] == thread, r.text
+
+
+async def test_the_assignee_can_ask_in_an_items_thread(
+    client: httpx.AsyncClient, services, team
+) -> None:  # type: ignore[no-untyped-def]
+    # The PM opens each dispatched item's conversation under the item id; the assignee is in it.
+    from relayagents.api.a2a_broker import broker
+    from relayagents.api.a2a_broker.types import Message
+    from relayagents.workers.pm import PM_ACTOR
+
+    async with services.db.session() as session:
+        await broker.send_message(
+            session,
+            from_actor=PM_ACTOR,
+            to_agent="grace.hermes",
+            message=Message.from_text("Ship the cache", context_id="item_pm"),
+            surfaced_to=["grace"],
+            thread_checked=True,
+        )
+        await session.commit()
+    r = await _ask(client, team["grace"]["agent"], "ada", "item_pm")
+    assert r.status_code == 200 and r.json()["thread_id"] == "item_pm", r.text
+    r = await _ask(client, team["linus"]["agent"], "ada", "item_pm")
+    assert r.status_code == 400
+
+
+async def test_raw_events_cannot_change_a_teammates_item(
+    client: httpx.AsyncClient, services, team
+) -> None:  # type: ignore[no-untyped-def]
+    # #32 again, one layer down: POST /v1/events published action_item.closed and .updated as-is,
+    # so a teammate could close the item, or reassign it to themselves and then close it.
+    await _create_item(client, team["ada"]["human"], "item_raw", "grace")
+    before = await _non_audit_events(services)
+    for payload in (
+        {"type": "action_item.closed", "item_id": "item_raw"},
+        {"type": "action_item.updated", "item_id": "item_raw", "assignee": "linus"},
+        {"type": "action_item.updated", "item_id": "item_raw", "status": "blocked"},
+    ):
+        r = await client.post(
+            "/v1/events", json={"payload": payload}, headers=auth(team["linus"]["agent"])
+        )
+        assert r.status_code == 403 and "assigned to grace" in r.json()["detail"], r.text
+    assert await _non_audit_events(services) == before
+    # the assignee may hand it off, and then the new assignee owns it
+    r = await client.post(
+        "/v1/events",
+        json={
+            "payload": {"type": "action_item.updated", "item_id": "item_raw", "assignee": "linus"}
+        },
+        headers=auth(team["grace"]["agent"]),
+    )
+    assert r.status_code == 201, r.text
+    r = await client.post(
+        "/v1/events",
+        json={"payload": {"type": "action_item.closed", "item_id": "item_raw"}},
+        headers=auth(team["linus"]["human"]),
+    )
+    assert r.status_code == 201, r.text
+
+
+async def test_published_questions_do_not_make_you_a_participant(
+    client: httpx.AsyncClient, services, team
+) -> None:  # type: ignore[no-untyped-def]
+    # Review of #31: question.opened is publishable on POST /v1/events with any thread_id, so
+    # counting it would let linus join ada and grace's thread, or name anyone as asked_of.
+    from relayagents.core.events import Actor, Event, QuestionOpened
+    from relayagents.core.store import EventStore
+
+    thread = (await _ask(client, team["ada"]["agent"], "grace")).json()["thread_id"]
+    r = await client.post(
+        "/v1/events",
+        json={
+            "payload": {"type": "question.opened", "question_id": "q_x", "text": "me too?"},
+            "thread_id": thread,
+        },
+        headers=auth(team["linus"]["agent"]),
+    )
+    assert r.status_code == 201, r.text
+    r = await _ask(client, team["linus"]["agent"], "grace", thread)
+    assert r.status_code == 400, r.text
+    # extraction files a meeting's open questions under the meeting; that is not a conversation
+    async with services.db.session() as session:
+        await EventStore(session).append(
+            Event.new(
+                QuestionOpened(question_id="q_m", text="Who owns the cache?", asked_of="grace"),
+                actor=Actor.system("relay.extractor"),
+                source="meeting",
+                thread_id="mtg_q",
+            )
+        )
+        await session.commit()
+    r = await _ask(client, team["grace"]["agent"], "ada", "mtg_q")
+    assert r.status_code == 400, r.text

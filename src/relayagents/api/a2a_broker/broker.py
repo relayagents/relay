@@ -22,7 +22,14 @@ from relayagents.api.a2a_broker.types import (
     TaskState,
     TaskStatus,
 )
-from relayagents.core.events import Actor, AgentMessage, AgentRegistered, Event, Provenance
+from relayagents.core.events import (
+    Actor,
+    AgentMessage,
+    AgentRegistered,
+    Event,
+    Provenance,
+    QuestionOpened,
+)
 from relayagents.core.ids import new_id
 from relayagents.core.models import A2ATaskRow, AgentRow
 from relayagents.core.projections import apply as project
@@ -31,6 +38,46 @@ from relayagents.core.store import EventStore
 
 class BrokerError(Exception):
     pass
+
+
+async def thread_participants(session: AsyncSession, thread_id: str) -> set[str]:
+    """The users taking part in a conversation thread: empty if ``thread_id`` is not one.
+
+    A user takes part if they or one of their agents said something in it, or if it was
+    addressed to them. System actors (the PM) open conversations but are nobody's user.
+
+    Only events Relay itself wrote for a conversation count: ``agent.message`` (the broker's
+    alone; callers cannot publish it) and ``question.opened`` from ``ask`` (source ``a2a``).
+    A ``question.opened`` published on ``POST /v1/events`` (source ``api``) would otherwise let
+    anyone make themselves, or anyone they name, a participant; one from extraction (source
+    ``meeting``) would turn a meeting into a conversation.
+    """
+    found = await EventStore(session).query(
+        thread_id=thread_id, types=["agent.message", "question.opened"], limit=100_000
+    )
+    users: set[str] = set()
+    for ev in found:
+        if ev.source != "a2a":
+            continue
+        if ev.actor.kind != "system":
+            users.add(ev.actor.user_id)
+        p = ev.payload
+        if isinstance(p, AgentMessage):
+            users.update(p.surfaced_to)
+            users.add(Actor.agent(p.to_agent).user_id)
+        elif isinstance(p, QuestionOpened) and p.asked_of:
+            users.add(p.asked_of)
+    return users
+
+
+async def check_thread(session: AsyncSession, thread_id: str, actor: Actor) -> None:
+    """Refuse a caller-chosen thread unless it is a conversation the caller takes part in.
+
+    Without this a caller could post into someone else's conversation, or file a question under a
+    thread that is not a conversation at all (a meeting, ``tokens:<user>``).
+    """
+    if actor.user_id not in await thread_participants(session, thread_id):
+        raise BrokerError(f"thread {thread_id!r} is not a conversation you are part of")
 
 
 async def register_agent(
@@ -116,11 +163,18 @@ async def send_message(
     metadata: dict[str, Any] | None = None,
     surfaced_to: list[str] | None = None,
     provenance: Provenance | None = None,
+    thread_checked: bool = False,
 ) -> Task:
-    """Create (or continue) a task for ``to_agent`` and log the message as an event."""
+    """Create (or continue) a task for ``to_agent`` and log the message as an event.
+
+    A new task in a ``context_id`` the sender chose must join a conversation the sender takes
+    part in (``check_thread``). Pass ``thread_checked`` only when the caller already checked
+    it, or chose the id itself (the PM names each item's conversation after the item).
+    """
     target = await session.get(AgentRow, to_agent)
     if target is None:
         raise BrokerError(f"unknown agent {to_agent!r}")
+    chosen_context = message.context_id
     now = datetime.now(UTC)
     task_id = message.task_id or new_id("task")
     context_id = message.context_id or new_id("thr")
@@ -138,6 +192,8 @@ async def send_message(
             raise BrokerError(f"task {task_id!r} belongs to another conversation")
         context_id = row.context_id
         message.context_id = context_id
+    elif chosen_context and not thread_checked:
+        await check_thread(session, chosen_context, from_actor)
     if row is None:
         row = A2ATaskRow(
             id=task_id,

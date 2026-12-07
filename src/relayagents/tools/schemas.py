@@ -102,7 +102,10 @@ class ReportInput(ToolInput):
         default=None, description="An existing action item this relates to (see my_items)."
     )
     link: str | None = Field(default=None, description="PR, commit, doc, or issue URL.")
-    close_item: bool = Field(default=False, description="Also close the action item.")
+    close_item: bool = Field(
+        default=False,
+        description="Also close the action item. Only its assignee may close an assigned item.",
+    )
 
 
 class ReportOutput(ToolOutput):
@@ -116,7 +119,10 @@ class ReportOutput(ToolOutput):
 class AskInput(ToolInput):
     user: str = Field(description="Teammate to ask (their user id, with or without a leading @).")
     question: str
-    thread_id: str | None = Field(default=None, description="Continue an existing conversation.")
+    thread_id: str | None = Field(
+        default=None,
+        description="Continue an existing conversation you are part of (a thread_id from an earlier ask).",
+    )
     wait_s: int = Field(
         default=0,
         ge=0,

@@ -26,7 +26,7 @@ from relayagents.core.events import (
 from relayagents.core.ids import new_id
 from relayagents.core.indexing import index_later
 from relayagents.core.models import ActionItemRow
-from relayagents.core.permissions import is_forbidden, policy_for
+from relayagents.core.permissions import is_forbidden, may_change_item, policy_for
 from relayagents.core.projections import apply as project
 from relayagents.core.projections import list_decisions, list_items
 from relayagents.core.protocols import MemoryHit
@@ -160,9 +160,14 @@ async def report(ctx: ToolContext, inp: ReportInput) -> ReportOutput:
         raise ToolError("close_item requires item_id")
     async with ctx.db.session() as session:
         # Check before appending: the log is append-only, so a report or closure pointing at an
-        # item that does not exist could never be taken back.
-        if inp.item_id and await session.get(ActionItemRow, inp.item_id) is None:
+        # item that does not exist, or a closure that was not allowed, could never be taken back.
+        item = await session.get(ActionItemRow, inp.item_id) if inp.item_id else None
+        if inp.item_id and item is None:
             raise ToolError(f"no such action item: {inp.item_id}")
+        if inp.close_item and item is not None and not may_change_item(item.assignee, ctx.user_id):
+            raise ToolError(
+                f"action item {item.id} is assigned to {item.assignee}; only they can close it"
+            )
         store = EventStore(session)
         thread = inp.item_id
         ev = Event.new(
@@ -209,6 +214,11 @@ async def ask(ctx: ToolContext, inp: AskInput) -> AskOutput:
             )
         question_id = new_id("q")
         thread_id = inp.thread_id or new_id("thr")
+        if inp.thread_id:
+            try:
+                await broker.check_thread(session, inp.thread_id, ctx.actor)
+            except broker.BrokerError as exc:
+                raise ToolError(str(exc)) from exc
         msg = Message.from_text(
             inp.question,
             context_id=thread_id,
@@ -221,6 +231,7 @@ async def ask(ctx: ToolContext, inp: AskInput) -> AskOutput:
             message=msg,
             metadata={"question_id": question_id},
             surfaced_to=[target_user],
+            thread_checked=True,
         )
         q = Event.new(
             QuestionOpened(question_id=question_id, text=inp.question, asked_of=target_user),

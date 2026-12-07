@@ -48,8 +48,6 @@ Update this file when you finish or reprioritize something; it is the handoff be
 - The outerloop advisory reviewer (`.github/workflows/review.yml`) runs hermes on the OpenAI provider
   with `gpt-5.6-terra` and uses the `OPENAI_REVIEWER_KEY` repository secret (set 2026-09-09).
 
-- `ask.thread_id` is caller-chosen (#31); `report --close-item` can close a teammate's item
-  (attributed) (#32).
 - The compose stack has run end to end only once, on a laptop (November 2026: localhost, CPU
   ingest, no Slack or model keys): bootstrap, login, a transcript upload, and a recording through
   WhisperX into events. CI validates `docker compose config` and builds only the `relay` image; the
