@@ -1,0 +1,39 @@
+# Weekly dependency updates. Dependabot opens PRs; CI (tests, lint, types, migrations, image
+# builds) decides whether they are safe; a maintainer merges. See CONTRIBUTING.md.
+version: 2
+updates:
+  - package-ecosystem: "uv"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "09:00"
+      timezone: "America/New_York"
+    # Wait a week before proposing a brand-new release: most bad or malicious releases are
+    # pulled within days. Security updates ignore this and arrive at once.
+    cooldown:
+      default-days: 7
+    groups:
+      # Minor and patch bumps arrive as one PR; each major bump gets its own, so a breaking
+      # change can be read and reverted on its own.
+      python-minor-and-patch:
+        update-types: ["minor", "patch"]
+    commit-message:
+      prefix: "chore(deps)"
+    labels: ["dependencies", "outerloop:no-review"]
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "09:00"
+      timezone: "America/New_York"
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: "ci(deps)"
+    labels: ["dependencies", "outerloop:no-review"]
