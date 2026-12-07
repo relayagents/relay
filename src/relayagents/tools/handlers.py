@@ -26,7 +26,7 @@ from relayagents.core.events import (
 from relayagents.core.ids import new_id
 from relayagents.core.indexing import index_later
 from relayagents.core.models import ActionItemRow
-from relayagents.core.permissions import is_forbidden, policy_for
+from relayagents.core.permissions import is_forbidden, may_change_item, policy_for
 from relayagents.core.projections import apply as project
 from relayagents.core.projections import list_decisions, list_items
 from relayagents.core.protocols import MemoryHit
@@ -164,9 +164,7 @@ async def report(ctx: ToolContext, inp: ReportInput) -> ReportOutput:
         item = await session.get(ActionItemRow, inp.item_id) if inp.item_id else None
         if inp.item_id and item is None:
             raise ToolError(f"no such action item: {inp.item_id}")
-        # Anyone may report progress on an item, but only its assignee (the human or one of their
-        # agents) may close it. An unassigned item is nobody's, so anyone may close it.
-        if inp.close_item and item is not None and item.assignee not in (None, ctx.user_id):
+        if inp.close_item and item is not None and not may_change_item(item.assignee, ctx.user_id):
             raise ToolError(
                 f"action item {item.id} is assigned to {item.assignee}; only they can close it"
             )
