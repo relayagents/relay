@@ -68,6 +68,20 @@ The same workflow, with four differences:
 - **A maintainer merges.** You can't merge into this repo, so a maintainer rebase-merges once the
   PR is approved and CI is green.
 
+## Dependency updates
+
+Dependabot (`.github/dependabot.yml`) opens update PRs every Monday: one PR with all minor and patch
+bumps for Python packages, one per major bump, and one for GitHub Actions. It waits a week before
+proposing a new release; security fixes arrive at once. The advisory reviewer skips these PRs, as it
+skips fork PRs: their release notes and lockfile are upstream text, and the reviewer holds a key.
+The maintainer review is the gate. The outerloop reviewer itself is never bumped by Dependabot:
+`review.yml` pins it twice (`uses:` and `reviewer_ref`), so bump both by hand in one PR.
+
+CI is what decides whether a bump is safe: tests, lint, types, both migrations, and the image
+builds all run on the PR. Before merging, read the changelog of any major bump. A green CI only
+proves what the tests cover, so after merging a bump to a runtime dependency (FastAPI,
+SQLAlchemy, the Slack SDK, mcp, WhisperX), smoke-test the stack on the test server.
+
 ## Rules that tests enforce
 
 - Every event type has a sample in `tests/test_events.py` and a row in `docs/data-model.md`.
