@@ -6,6 +6,7 @@ from __future__ import annotations
 import contextlib
 import re
 from datetime import UTC, datetime
+from typing import cast
 
 import structlog
 
@@ -20,6 +21,7 @@ from relayagents.core.events import (
     Provenance,
     QuestionOpened,
     ReportPosted,
+    Source,
     ToolCalled,
     ToolResult,
 )
@@ -35,6 +37,7 @@ from relayagents.core.store import EventStore, parse_since
 from relayagents.tools.context import ToolContext
 from relayagents.tools.schemas import (
     ActionItem,
+    ApprovalStatus,
     AskInput,
     AskOutput,
     Decision,
@@ -191,8 +194,8 @@ async def report(ctx: ToolContext, inp: ReportInput) -> ReportOutput:
     return ReportOutput(event_id=ev.id, closed_item_id=closed)
 
 
-def _source_for(ctx: ToolContext):  # type: ignore[no-untyped-def]
-    return {"mcp": "api", "rest": "api", "cli": "cli", "internal": "api"}[ctx.transport]
+def _source_for(ctx: ToolContext) -> Source:
+    return "cli" if ctx.transport == "cli" else "api"
 
 
 # ---- ask ------------------------------------------------------------------------------------
@@ -289,7 +292,7 @@ async def request_approval(ctx: ToolContext, inp: RequestApprovalInput) -> Reque
         )
     return RequestApprovalOutput(
         approval_id=approval_id,
-        status=row.status,
+        status=cast(ApprovalStatus, row.status),
         edited_action=row.edited_action,
         requested_of=row.requested_of,
         notified=notified,

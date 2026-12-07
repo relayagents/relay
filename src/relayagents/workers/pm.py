@@ -28,27 +28,26 @@ PM_ACTOR = Actor.system("relay.pm")
 
 
 def summary_text(meeting: MeetingRow, events: list[Event]) -> str:
-    decisions = [e for e in events if isinstance(e.payload, DecisionMade)]
-    items = [e for e in events if isinstance(e.payload, ActionItemCreated)]
-    questions = [e for e in events if isinstance(e.payload, QuestionOpened)]
+    decisions = [(e.id, e.payload) for e in events if isinstance(e.payload, DecisionMade)]
+    items = [e.payload for e in events if isinstance(e.payload, ActionItemCreated)]
+    questions = [e.payload for e in events if isinstance(e.payload, QuestionOpened)]
     lines = [f"*Meeting: {meeting.title}* (`{meeting.id}`)"]
     if decisions:
         lines.append("*Decisions*")
-        lines += [f"• {e.payload.statement}  `{e.id}`" for e in decisions]  # type: ignore[attr-defined]
+        lines += [f"• {d.statement}  `{event_id}`" for event_id, d in decisions]
     if items:
         lines.append("*Action items*")
         lines += [
-            f"• {e.payload.title}"
-            + (f" → `{e.payload.assignee}`" if e.payload.assignee else " (unassigned)")
-            + f"  `{e.payload.item_id}`"
-            for e in items
-        ]  # type: ignore[attr-defined]
+            f"• {i.title}"
+            + (f" → `{i.assignee}`" if i.assignee else " (unassigned)")
+            + f"  `{i.item_id}`"
+            for i in items
+        ]
     if questions:
         lines.append("*Open questions*")
         lines += [
-            f"• {e.payload.text}" + (f" (for `{e.payload.asked_of}`)" if e.payload.asked_of else "")
-            for e in questions
-        ]  # type: ignore[attr-defined]
+            f"• {q.text}" + (f" (for `{q.asked_of}`)" if q.asked_of else "") for q in questions
+        ]
     if len(lines) == 1:
         lines.append("_No decisions, action items, or questions were extracted._")
     return "\n".join(lines)

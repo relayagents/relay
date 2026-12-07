@@ -156,8 +156,11 @@ def test_extra_fields_rejected() -> None:
 def test_visibility_has_no_private_scope() -> None:
     with pytest.raises(ValidationError):
         Event.new(
-            ev.ReportPosted(text="x"), actor=Actor.human("ada"), source="api", visibility="private"
-        )  # type: ignore[arg-type]
+            ev.ReportPosted(text="x"),
+            actor=Actor.human("ada"),
+            source="api",
+            visibility="private",  # pyright: ignore[reportArgumentType]
+        )
 
 
 def test_actor_user_id() -> None:

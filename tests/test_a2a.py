@@ -91,3 +91,21 @@ async def test_ask_unknown_user_is_a_clean_error(client: httpx.AsyncClient, team
         headers=auth(team["ada"]["agent"]),
     )
     assert r.status_code == 400 and "no agent registered" in r.json()["detail"]
+
+
+async def test_auth_required_is_refused_cleanly(client: httpx.AsyncClient, team) -> None:  # type: ignore[no-untyped-def]
+    # A2A's TaskState includes auth_required, but agent.message has no such state, so the update
+    # used to fail validating its own event. Relay asks for access through approvals instead.
+    ask = (
+        await client.post(
+            f"{TOOLS_PREFIX}/ask",
+            json={"user": "grace", "question": "can you deploy?"},
+            headers=auth(team["ada"]["agent"]),
+        )
+    ).json()
+    r = await client.post(
+        f"/a2a/tasks/{ask['task_id']}",
+        json={"state": "auth_required", "message": {"role": "agent", "parts": [{"text": "?"}]}},
+        headers=auth(team["grace"]["agent"]),
+    )
+    assert r.status_code == 400 and "request_approval" in r.json()["detail"], r.text

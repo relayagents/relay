@@ -225,8 +225,10 @@ def setup_agent(
         )
         token = TOKEN_PLACEHOLDER  # a preview changes nothing, on the server included
         if mint and write:
-            minted = c.post("/v1/tokens", {"label": label, "actor_kind": "agent", "harness": agent})
-            token = minted["token"]
+            new: dict[str, Any] = c.post(
+                "/v1/tokens", {"label": label, "actor_kind": "agent", "harness": agent}
+            )
+            minted, token = new, new["token"]
         steps = agent_setup.plan(
             agent, c.creds.url, token, root, marketplace=marketplace, env_file=env_file
         ).steps
@@ -415,7 +417,8 @@ def meeting_upload(
     participants: Annotated[str, typer.Option(help="Comma-separated user ids")] = "",
 ) -> None:
     """Upload a recording (queued to WhisperX) or a transcript (extraction only)."""
-    if path is None and transcript is None:
+    source = path or transcript
+    if source is None:
         typer.secho("give an audio path or --transcript", fg=typer.colors.RED, err=True)
         raise typer.Exit(1)
     files: dict[str, Any] = {}
@@ -426,9 +429,9 @@ def meeting_upload(
     c = _client()
     r = c.http.post(
         "/v1/meetings",
-        data={"title": title or (path or transcript).stem, "participants": participants},
+        data={"title": title or source.stem, "participants": participants},
         files=files,
-    )  # type: ignore[union-attr]
+    )
     c._raise(r)
     _echo_json(r.json())
 

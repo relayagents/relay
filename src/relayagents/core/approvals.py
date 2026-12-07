@@ -10,17 +10,24 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, cast
 
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from relayagents.core.events import Actor, ApprovalRequested, ApprovalResolved, Event, Provenance
+from relayagents.core.events import (
+    Actor,
+    ApprovalDecision,
+    ApprovalRequested,
+    ApprovalResolved,
+    Event,
+    Provenance,
+)
 from relayagents.core.ids import new_id
 from relayagents.core.models import ApprovalRow
 from relayagents.core.protocols import ChatApp, ChatMessageRef
 from relayagents.core.redact import redact
-from relayagents.core.store import EventStore
+from relayagents.core.store import EventStore, rows_matched
 
 
 def approval_blocks(
@@ -119,7 +126,8 @@ async def request(
     chat: ChatApp | None = None,
     provenance: Provenance | None = None,
 ) -> ApprovalRow:
-    details = redact(details or {})
+    # Rebind rather than rename, so every use below gets the redacted copy.
+    details = cast(dict[str, Any], redact(details or {}))
     action = redact(action)
     now = datetime.now(UTC)
     approval_id = new_id("apr")
@@ -177,7 +185,7 @@ async def resolve(
     session: AsyncSession,
     *,
     approval_id: str,
-    decision: str,
+    decision: ApprovalDecision,
     resolved_by: str | None,
     edited_action: str | None = None,
     note: str | None = None,
@@ -197,7 +205,7 @@ async def resolve_once(
     session: AsyncSession,
     *,
     approval_id: str,
-    decision: str,
+    decision: ApprovalDecision,
     resolved_by: str | None,
     edited_action: str | None = None,
     note: str | None = None,
@@ -234,7 +242,7 @@ async def resolve_once(
         .execution_options(synchronize_session=False)
     )
     await session.refresh(row)
-    if not claimed.rowcount:
+    if not rows_matched(claimed):
         return row, False
     event = Event.new(
         ApprovalResolved(

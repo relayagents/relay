@@ -35,6 +35,10 @@ Source = Literal["meeting", "slack", "workspace", "github", "a2a", "cli", "api"]
 Visibility = Literal["team", "public"]
 
 
+IssuedVia = Literal["add_user", "device_flow", "api", "admin"]
+ApprovalDecision = Literal["approved", "denied", "expired"]
+
+
 class Actor(BaseModel):
     """Who caused the event. Agents are identified as ``<user_id>.<harness>`` (e.g. ``ada.hermes``)."""
 
@@ -219,7 +223,7 @@ class ApprovalRequested(Payload):
 class ApprovalResolved(Payload):
     type: Literal["approval.resolved"] = "approval.resolved"
     approval_id: str
-    decision: Literal["approved", "denied", "expired"]
+    decision: ApprovalDecision
     resolved_by: str | None = None
     edited_action: str | None = Field(
         default=None, description="If the human edited the action text before approving."
@@ -263,7 +267,7 @@ class TokenIssued(Payload):
     token_actor: Actor
     label: str
     expires_at: datetime | None = None
-    issued_via: Literal["add_user", "device_flow", "api", "admin"]
+    issued_via: IssuedVia
 
 
 class TokenRevoked(Payload):

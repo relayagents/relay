@@ -33,6 +33,7 @@ dependencies = [
   "aiohttp>=3.11",
   "typer>=0.16",
   "httpx>=0.28",
+  "httpx2>=2.10",  # the mcp SDK's HTTP client; Relay hands it httpx2 clients
   "structlog>=25",
   "python-multipart>=0.0.20",
 ]
@@ -53,6 +54,7 @@ Documentation = "https://github.com/relayagents/relay/tree/main/docs"
 dev = [
   "pytest>=8.4",
   "pytest-asyncio>=1.0",
+  "pyright[nodejs]>=1.1.414",
   "ruff>=0.12",
 ]
 
