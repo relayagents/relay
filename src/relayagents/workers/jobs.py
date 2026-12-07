@@ -15,7 +15,7 @@ from relayagents.core.projections import apply as project
 from relayagents.core.projections import distinct_topics, list_decisions
 from relayagents.core.protocols import ExtractionContext, RecentDecision, Transcript
 from relayagents.core.queue import enqueue_meeting_job
-from relayagents.core.store import EventStore
+from relayagents.core.store import EventStore, rows_matched
 from relayagents.tools.context import Services
 from relayagents.workers import pm
 from relayagents.workers.digest import post_digest
@@ -39,7 +39,7 @@ async def extract_meeting(ctx: dict[str, Any], meeting_id: str) -> dict[str, Any
             .values(status="extracting")
         )
         await session.commit()
-        if not claimed.rowcount:
+        if not rows_matched(claimed):
             meeting = await session.get(MeetingRow, meeting_id)
             if meeting is None:
                 raise KeyError(meeting_id)
@@ -168,16 +168,17 @@ async def _load_transcript(services: Services, meeting_id: str) -> Transcript:
         engine="events",
         segments=[
             Segment(
-                segment_id=e.payload.segment_id,
-                speaker=e.payload.speaker,
-                start_s=e.payload.start_s,
-                end_s=e.payload.end_s,
-                text=e.payload.text,
-                confidence=e.payload.confidence,
+                segment_id=p.segment_id,
+                speaker=p.speaker,
+                start_s=p.start_s,
+                end_s=p.end_s,
+                text=p.text,
+                confidence=p.confidence,
             )
-            for e in segs
+            for p in (e.payload for e in segs)
+            if isinstance(p, TranscriptSegment)
         ],
-    )  # type: ignore[attr-defined]
+    )
 
 
 async def _index(services: Services, events: list[Event], *, raise_errors: bool = False) -> None:

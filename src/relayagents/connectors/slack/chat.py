@@ -2,14 +2,20 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 from slack_sdk.web.async_client import AsyncWebClient
+from slack_sdk.web.async_slack_response import AsyncSlackResponse
 from sqlalchemy import select
 
 from relayagents.core.db import Database
 from relayagents.core.models import UserRow
 from relayagents.core.protocols import ChatMessageRef
+
+
+def _body(resp: AsyncSlackResponse) -> dict[str, Any]:
+    """The JSON body of a Web API response (always a dict for the methods Relay calls)."""
+    return cast(dict[str, Any], resp.data)
 
 
 class SlackChatApp:
@@ -35,7 +41,7 @@ class SlackChatApp:
         if slack_user in self._dm_cache:
             return self._dm_cache[slack_user]
         resp = await self.client.conversations_open(users=[slack_user])
-        channel = resp["channel"]["id"]
+        channel: str = _body(resp)["channel"]["id"]
         self._dm_cache[slack_user] = channel
         return channel
 
@@ -58,14 +64,14 @@ class SlackChatApp:
                 },
             ]
         resp = await self.client.chat_postMessage(channel=channel, text=body, blocks=blks)
-        return ChatMessageRef(channel=resp["channel"], ts=resp["ts"])
+        return ChatMessageRef(channel=_body(resp)["channel"], ts=_body(resp)["ts"])
 
     async def dm(
         self, user_id: str, text: str, *, blocks: list[dict[str, Any]] | None = None
     ) -> ChatMessageRef:
         channel = await self._dm_channel(user_id)
         resp = await self.client.chat_postMessage(channel=channel, text=text, blocks=blocks)
-        return ChatMessageRef(channel=resp["channel"], ts=resp["ts"])
+        return ChatMessageRef(channel=_body(resp)["channel"], ts=_body(resp)["ts"])
 
     async def update(
         self, ref: ChatMessageRef, text: str, *, blocks: list[dict[str, Any]] | None = None

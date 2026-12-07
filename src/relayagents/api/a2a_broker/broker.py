@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -100,7 +100,7 @@ def _row_to_task(row: A2ATaskRow) -> Task:
     return Task(
         id=row.id,
         context_id=row.context_id,
-        status=TaskStatus(state=row.state, message=last, timestamp=row.updated_at),  # type: ignore[arg-type]
+        status=TaskStatus(state=cast(TaskState, row.state), message=last, timestamp=row.updated_at),
         artifacts=[Artifact.model_validate(a) for a in row.artifacts],
         history=history,
         metadata={**row.metadata_, "from": row.from_agent, "to": row.to_agent},
@@ -217,6 +217,10 @@ async def update_task(
         raise BrokerError(f"unknown task {task_id!r}")
     if row.to_agent != agent_actor.id and row.from_agent != agent_actor.id:
         raise BrokerError("task does not belong to this agent")
+    if state == "auth_required":
+        # A2A defines it, but Relay asks for credentials through approvals, and agent.message
+        # has no such state: the event would fail to validate.
+        raise BrokerError("Relay does not use auth_required; ask for access with request_approval")
     now = datetime.now(UTC)
     row.state = state
     row.updated_at = now
