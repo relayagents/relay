@@ -45,6 +45,7 @@ Rules that keep an agent from escalating to its human:
 | `github.issue.create` | approve | |
 | `github.issue.comment` | approve | |
 | `github.pr.create` | approve | |
+| `github.pr.request_review` | approve | asking a teammate to review; `suggest` only proposes who |
 | `github.push` | forbid | coding agents work on branches in the sandbox; humans push |
 | `workspace.doc.read` | auto | under the user's own grant |
 | `workspace.doc.write` | approve | |

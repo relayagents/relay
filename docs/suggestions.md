@@ -1,0 +1,136 @@
+# Suggestions
+
+A coding agent that opens a pull request knows the change well and the team not at all. `suggest`
+lets it ask Relay who should review, and `resolve_suggestion` tells Relay what the person then
+did. Relay answers with ranked teammates and the reasons for each; it sends nothing to anyone, and
+the person decides. Why it works this way: [ADR-0014](adr/0014-communication-suggestions.md).
+
+Only `kind = "review"` exists today. Overlapping pull requests, and the watcher they need, come
+next ([roadmap](roadmap.md)).
+
+## The flow
+
+1. The agent opens a pull request. If the repository's policy turns suggestions off, or GitHub
+   already requested a reviewer (it requests code owners by itself), the agent stops there.
+2. The agent calls `suggest` with what it can see locally.
+3. Relay replies with whether a review is needed and who it would ask, best first.
+4. The agent tells its human, drafts the request, and asks. Nothing goes out without a yes.
+5. The agent calls `resolve_suggestion` with what the human did.
+
+Relay runs no model for any of this. The agent already understands the change it wrote; Relay adds
+what the agent cannot see, which is the team.
+
+## What the agent sends
+
+| Field | What it is |
+|---|---|
+| `repo` | `owner/name` |
+| `paths` | changed paths, relative to the repository root (up to 500) |
+| `pr` | the pull request number, once it is open |
+| `summary` | one line on what the change does |
+| `codeowners` | the text of the CODEOWNERS file, if there is one |
+| `policy` | the text of `.relay/policy.toml`, if there is one |
+| `authors` | recent authors of the changed paths: git author email → number of commits |
+| `limit` | how many candidates to return (default 3) |
+
+Relay matches CODEOWNERS patterns itself, in GitHub's dialect, so every agent gets the same owners
+for the same file: the last matching pattern wins, and a pattern with no owners clears ownership.
+
+## What Relay replies
+
+```json
+{
+  "suggestion_id": "sug_01J...",
+  "needs_review": {"value": true, "reason": "changed files outside the ignore list"},
+  "candidates": [
+    {"user": "grace", "github_login": "grace-gh", "score": 1.1,
+     "reasons": ["code owner of 2 of 4 changed files",
+                 "wrote 12 of the last 20 commits to these files"]}
+  ],
+  "unmapped": ["@relayagents/core"],
+  "request_via": "github"
+}
+```
+
+- **`needs_review`** is a rule, not a guess: false when the policy says `off` or when every
+  changed file is on the ignore list, true otherwise.
+- **`score` ranks candidates against each other. It is not a probability.**
+- **`unmapped`** lists owners and authors Relay could not tie to exactly one member. A team handle
+  (`@org/team`) is always unmapped, and so is a login or email that two members share. Relay
+  never guesses who someone is.
+- **`suggestion_id`** is `null` when the policy turns suggestions off; nothing is recorded then.
+
+## How candidates are ranked
+
+A candidate is anyone who owns a changed file or wrote recent commits to one, except the person
+asking. For each:
+
+```
+ownership   = files they own / changed files
+familiarity = their commits / all commits in `authors`
+factor      = (accepted + prior) / (accepted + rejected + prior)
+score       = (w_ownership × ownership + w_familiarity × familiarity) × factor
+```
+
+Files on the ignore list are left out of the count. `factor` is 1 for someone with no history and
+falls slowly, so a few declines do not bury anyone: with the default prior of 5, five suggestions
+passed over and none accepted halve a score.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `RELAY_SUGGEST_WEIGHT_OWNERSHIP` | `1.0` | weight of owning the changed files |
+| `RELAY_SUGGEST_WEIGHT_FAMILIARITY` | `1.0` | weight of recent commits to them |
+| `RELAY_SUGGEST_OUTCOME_PRIOR` | `5.0` | higher means past outcomes matter less |
+
+## What Relay learns from outcomes
+
+`resolve_suggestion` takes `accepted`, `changed` (the human picked someone else, named in
+`chosen`), or `declined` with a `reason`. Only the person who asked can resolve a suggestion, and
+the first answer stands.
+
+| Outcome | Effect on later rankings |
+|---|---|
+| `accepted`, or `changed` | the person picked gets one accepted |
+| `changed` | the top suggestion, if it was someone else, gets one rejected |
+| `declined` with `wrong_person` | the top suggestion gets one rejected |
+| `declined` with `no_review_needed`, `later`, or `other` | nothing changes |
+
+Accepting anyone but the top suggestion is recorded as `changed`. The person who asked cannot be
+the one picked.
+
+Suggestions and outcomes are the events `suggestion.made` and `suggestion.resolved`. The counts
+live in the `suggestion_stats` projection, which `relay replay --rebuild-projections` rebuilds
+from the log.
+
+## `.relay/policy.toml`
+
+A repository tunes or switches off suggestions with a file it commits and reviews like any other.
+Every key is optional; these are the defaults.
+
+```toml
+[review]
+mode = "suggest"        # "off" stops review suggestions for this repository
+request_via = "github"  # or "chat": where a review request should go
+ignore = []             # patterns for files that never need a reviewer, e.g. ["*.lock", "docs/"]
+
+[overlap]               # not used yet; read once overlap detection lands
+mode = "dm"             # or "off"
+ignore = []
+```
+
+`ignore` patterns use the CODEOWNERS dialect. An unknown key or value is an error, not a default:
+a misspelled `mode` must not leave suggestions switched on.
+
+## What to keep in mind
+
+- **The inputs are the agent's word.** Relay reads nothing from GitHub here. The paths, the
+  CODEOWNERS text, and the authors are whatever the calling agent sent.
+- **Identity is self-declared.** A member is matched by the GitHub login and email on their Relay
+  user, which each person sets and nothing verifies yet (#27), and git author emails can be
+  forged. That is good enough to rank a suggestion a person will read. It is not proof of who
+  someone is, and nothing else in Relay should treat it as one.
+- **Acceptance counts are shared by the team.** Any member's outcomes move a teammate's ranking
+  for everyone. Each one is an attributed event in the log, so it can be audited and replayed.
+- **Limits.** A policy file is at most 20000 characters and a pattern at most 512. One call may
+  ask for at most 250000 pattern matches, counted as (CODEOWNERS rules + ignore patterns) ×
+  changed files; past that Relay says how many paths to send instead.

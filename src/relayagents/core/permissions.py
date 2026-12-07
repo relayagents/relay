@@ -26,6 +26,7 @@ DEFAULT_POLICY: dict[str, Policy] = {
     "github.issue.create": "approve",
     "github.issue.comment": "approve",
     "github.pr.create": "approve",
+    "github.pr.request_review": "approve",  # asking a teammate for their time
     "github.push": "forbid",  # coding agents work on branches inside the sandbox; humans push
     # Google Workspace
     "workspace.doc.read": "auto",
