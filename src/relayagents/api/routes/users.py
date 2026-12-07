@@ -401,8 +401,9 @@ async def device_start(body: DeviceStartIn, request: Request) -> dict[str, Any]:
         )
         session.add(row)
         await session.commit()
-        interactive = services.chat is not None and services.chat.supports_actions
-        if interactive:
+        chat = services.chat
+        interactive = chat is not None and chat.supports_actions
+        if chat is not None and interactive:
             blocks = [
                 {
                     "type": "section",
@@ -433,7 +434,7 @@ async def device_start(body: DeviceStartIn, request: Request) -> dict[str, Any]:
                 },
             ]
             with contextlib.suppress(Exception):
-                await services.chat.dm(
+                await chat.dm(
                     user.id, f"Login request {row.user_code} from {body.label}", blocks=blocks
                 )
         return {

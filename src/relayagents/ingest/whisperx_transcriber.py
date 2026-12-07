@@ -39,7 +39,7 @@ class WhisperXTranscriber:
     def _resolve(self) -> tuple[str, str]:
         device = self.device
         if device == "auto":
-            import torch
+            import torch  # pyright: ignore[reportMissingImports]  # the ingest extra
 
             device = "cuda" if torch.cuda.is_available() else "cpu"
         compute = (
@@ -52,7 +52,7 @@ class WhisperXTranscriber:
     def _transcribe_sync(
         self, audio_path: Path, meeting_id: str, language: str | None, diarize: bool
     ) -> Transcript:
-        import whisperx
+        import whisperx  # pyright: ignore[reportMissingImports]  # the ingest extra
 
         device, compute = self._resolve()
         if self._model is None:
@@ -72,7 +72,9 @@ class WhisperXTranscriber:
             log.warning("ingest.diarization_skipped", meeting_id=meeting_id, reason="no HF token")
             diarize = False
         if diarize:
-            from whisperx.diarize import DiarizationPipeline
+            from whisperx.diarize import (  # pyright: ignore[reportMissingImports]  # the ingest extra
+                DiarizationPipeline,
+            )
 
             diarizer = DiarizationPipeline(token=self.hf_token, device=device)
             result = whisperx.assign_word_speakers(diarizer(audio), result)

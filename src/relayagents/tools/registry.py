@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel
-
 from relayagents.tools import handlers, schemas
 from relayagents.tools.spec import ToolSpec
 
 
-def _render_items(out: BaseModel) -> str:
-    items = out.items  # type: ignore[attr-defined]
+def _render_items(out: schemas.ItemsOutput) -> str:
+    items = out.items
     if not items:
         return "no items"
     return "\n".join(
@@ -18,8 +16,8 @@ def _render_items(out: BaseModel) -> str:
     )
 
 
-def _render_events(out: BaseModel) -> str:
-    evs = out.events  # type: ignore[attr-defined]
+def _render_events(out: schemas.EventsOutput) -> str:
+    evs = out.events
     if not evs:
         return "no events"
     lines = []
@@ -32,8 +30,8 @@ def _render_events(out: BaseModel) -> str:
     return "\n".join(lines)
 
 
-def _render_recall(out: BaseModel) -> str:
-    hits = out.hits  # type: ignore[attr-defined]
+def _render_recall(out: schemas.RecallOutput) -> str:
+    hits = out.hits
     if not hits:
         return "nothing found"
     return "\n".join(
@@ -42,8 +40,8 @@ def _render_recall(out: BaseModel) -> str:
     )
 
 
-def _render_decisions(out: BaseModel) -> str:
-    ds = out.decisions  # type: ignore[attr-defined]
+def _render_decisions(out: schemas.DecisionsOutput) -> str:
+    ds = out.decisions
     if not ds:
         return "no decisions"
     return "\n".join(
@@ -102,7 +100,7 @@ TOOLS: tuple[ToolSpec, ...] = (
         positional=("text",),
         render=lambda o: (
             f"reported {o.event_id}" + (f", closed {o.closed_item_id}" if o.closed_item_id else "")
-        ),  # type: ignore[attr-defined]
+        ),
     ),
     ToolSpec(
         name="ask",
@@ -116,7 +114,7 @@ TOOLS: tuple[ToolSpec, ...] = (
         render=lambda o: (
             f"task {o.task_id} → {o.to_agent} [{o.state}] thread {o.thread_id}"
             + (f"\n{o.answer}" if o.answer else "")
-        ),  # type: ignore[attr-defined]
+        ),
     ),
     ToolSpec(
         name="request_approval",
@@ -130,7 +128,7 @@ TOOLS: tuple[ToolSpec, ...] = (
         render=lambda o: (
             f"{o.approval_id}: {o.status}"
             + (f" (edited: {o.edited_action})" if o.edited_action else "")
-        ),  # type: ignore[attr-defined]
+        ),
     ),
     ToolSpec(
         name="decisions",
@@ -150,7 +148,7 @@ TOOLS: tuple[ToolSpec, ...] = (
         read_only=False,
         action_type="slack.post.as_agent",
         positional=("text",),
-        render=lambda o: f"posted {o.channel}/{o.ts} ({o.event_id})",  # type: ignore[attr-defined]
+        render=lambda o: f"posted {o.channel}/{o.ts} ({o.event_id})",
     ),
 )
 

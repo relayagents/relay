@@ -23,7 +23,9 @@ class ToolSpec:
         default=None
     )  # policy key when the tool touches an external system
     positional: tuple[str, ...] = ()  # CLI: fields taken as positional arguments, in order
-    render: Callable[[BaseModel], str] | None = None  # CLI: human-readable output
+    # CLI: human-readable output. Takes this tool's own output_model, which Callable cannot
+    # express per spec, hence Any.
+    render: Callable[[Any], str] | None = None
 
     @property
     def title(self) -> str:

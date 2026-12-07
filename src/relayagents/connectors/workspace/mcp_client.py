@@ -10,7 +10,7 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from typing import Any
 
-import httpx
+import httpx2
 from mcp.client.session import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
@@ -25,7 +25,7 @@ class WorkspaceMCP:
     async def _session(self, user_id: str):  # type: ignore[no-untyped-def]
         headers = {"X-Relay-User": user_id}
         async with (
-            httpx.AsyncClient(headers=headers, timeout=60) as http,
+            httpx2.AsyncClient(headers=headers, timeout=60) as http,
             streamable_http_client(self.url, http_client=http) as (read, write, *_),
             ClientSession(read, write) as session,
         ):
@@ -56,7 +56,7 @@ class WorkspaceMCP:
 
     async def ping(self) -> bool:
         try:
-            async with httpx.AsyncClient(timeout=5) as http:
+            async with httpx2.AsyncClient(timeout=5) as http:
                 r = await http.get(self.url.rsplit("/mcp", 1)[0] + "/health")
                 return r.status_code < 500
         except Exception:

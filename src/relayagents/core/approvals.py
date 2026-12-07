@@ -15,12 +15,19 @@ from typing import Any
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from relayagents.core.events import Actor, ApprovalRequested, ApprovalResolved, Event, Provenance
+from relayagents.core.events import (
+    Actor,
+    ApprovalDecision,
+    ApprovalRequested,
+    ApprovalResolved,
+    Event,
+    Provenance,
+)
 from relayagents.core.ids import new_id
 from relayagents.core.models import ApprovalRow
 from relayagents.core.protocols import ChatApp, ChatMessageRef
 from relayagents.core.redact import redact
-from relayagents.core.store import EventStore
+from relayagents.core.store import EventStore, rows_matched
 
 
 def approval_blocks(
@@ -119,7 +126,7 @@ async def request(
     chat: ChatApp | None = None,
     provenance: Provenance | None = None,
 ) -> ApprovalRow:
-    details = redact(details or {})
+    clean_details: dict[str, Any] = redact(details or {})
     action = redact(action)
     now = datetime.now(UTC)
     approval_id = new_id("apr")
@@ -130,7 +137,7 @@ async def request(
             action=action,
             action_type=action_type,
             requested_of=requested_of,
-            details=details,
+            details=clean_details,
             expires_at=expires,
         ),
         actor=requester,
@@ -177,7 +184,7 @@ async def resolve(
     session: AsyncSession,
     *,
     approval_id: str,
-    decision: str,
+    decision: ApprovalDecision,
     resolved_by: str | None,
     edited_action: str | None = None,
     note: str | None = None,
@@ -197,7 +204,7 @@ async def resolve_once(
     session: AsyncSession,
     *,
     approval_id: str,
-    decision: str,
+    decision: ApprovalDecision,
     resolved_by: str | None,
     edited_action: str | None = None,
     note: str | None = None,
@@ -234,7 +241,7 @@ async def resolve_once(
         .execution_options(synchronize_session=False)
     )
     await session.refresh(row)
-    if not claimed.rowcount:
+    if not rows_matched(claimed):
         return row, False
     event = Event.new(
         ApprovalResolved(

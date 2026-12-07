@@ -34,6 +34,7 @@ This repo is **public**. Assume every commit is read by strangers.
 uv sync --extra graph                      # Python 3.12 venv with everything, including the optional graph extra
 uv run pytest -q                           # ~100 tests, SQLite, no services needed
 uv run ruff check src tests && uv run ruff format --check src tests
+uv run pyright                             # types; CI fails on any error
 RELAY_DATABASE_URL=sqlite+aiosqlite:///dev.db uv run alembic upgrade head   # migrations apply
 RELAY_DATABASE_URL=sqlite+aiosqlite:///dev.db RELAY_ENVIRONMENT=test uv run relay serve   # API alone at :8000
 ```

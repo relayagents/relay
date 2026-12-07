@@ -14,6 +14,7 @@ from slack_sdk.web.async_client import AsyncWebClient
 from sqlalchemy import select
 
 from relayagents.core import approvals
+from relayagents.core.events import ApprovalDecision
 from relayagents.core.models import ApprovalRow, UserRow
 from relayagents.tools.context import Services
 
@@ -78,7 +79,7 @@ def build_slack_app(services: Services) -> AsyncApp:
 
 
 async def _resolve_from_slack(
-    services: Services, body: dict[str, Any], client: Any, decision: str
+    services: Services, body: dict[str, Any], client: Any, decision: ApprovalDecision
 ) -> None:
     approval_id = body["actions"][0]["value"]
     slack_user = body["user"]["id"]

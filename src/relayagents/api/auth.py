@@ -22,7 +22,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from relayagents.core.config import Settings
-from relayagents.core.events import Actor, Event, TokenIssued, TokenRevoked
+from relayagents.core.events import Actor, Event, IssuedVia, TokenIssued, TokenRevoked
 from relayagents.core.ids import new_id
 from relayagents.core.models import ApiTokenRow, UserRow
 from relayagents.core.store import EventStore
@@ -44,7 +44,7 @@ async def mint_token(
     label: str,
     settings: Settings,
     issued_by: Actor,
-    issued_via: str,
+    issued_via: IssuedVia,
     scopes: tuple[str, ...] = DEFAULT_SCOPES,
     ttl_days: int | None = None,
 ) -> tuple[str, ApiTokenRow]:
@@ -75,7 +75,7 @@ async def mint_token(
                 label=label,
                 expires_at=row.expires_at,
                 issued_via=issued_via,
-            ),  # type: ignore[arg-type]
+            ),
             actor=issued_by,
             source="api",
             thread_id=f"tokens:{user_id}",
