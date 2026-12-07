@@ -40,6 +40,26 @@ from relayagents.core.codeowners import matches, owners_for, parse_codeowners
         ("file?.txt", "file/.txt", False),
         ("a.b", "axb", False),
         ("docs/**", "docs/a/b/c.md", True),
+        # A wildcard in the last segment still names a directory and all beneath it. Only a last
+        # segment that is exactly "*" means direct children and nothing deeper.
+        ("f*", "foo/bar", True),
+        ("f*", "bar/foo/baz", True),
+        ("f*", "bar/baz", False),
+        ("/f*", "foo/bar/baz", True),
+        ("/f*", "bar/foo", False),
+        ("/apps/web-*", "apps/web-admin/src/x.ts", True),
+        ("/apps/web-*", "apps/api/src/x.ts", False),
+        ("foo/*", "foo/bar", True),
+        ("foo/*", "foo/bar/baz", False),
+        ("/*", "foo", True),
+        ("/*", "foo/bar", False),
+        ("*.js", "vendor/lib.js/readme.txt", True),
+        # A backslash makes the next character literal.
+        ("f\\*o", "f*o", True),
+        ("f\\*o", "foo", False),
+        ("f\\?o", "f?o", True),
+        ("f\\?o", "foo", False),
+        ("my\\ dir/", "my dir/a.txt", True),
     ],
 )
 def test_matches(pattern: str, path: str, expected: bool) -> None:
@@ -56,7 +76,7 @@ def test_last_matching_rule_wins_and_empty_owners_clear() -> None:
         "!negated     @ada\n"
         "my\\ dir/     @linus\n"
     )
-    assert [r.pattern for r in rules] == ["*", "/apps/", "/apps/github", "my dir/"]
+    assert [r.pattern for r in rules] == ["*", "/apps/", "/apps/github", "my\\ dir/"]
     assert owners_for(rules, "README.md") == ("@ada",)
     assert owners_for(rules, "apps/x.py") == ("@grace", "linus@example.com")
     assert owners_for(rules, "apps/github/y.py") == ()
@@ -88,3 +108,9 @@ def test_crafted_patterns_cannot_stall_the_matcher() -> None:
 def test_overlong_patterns_are_skipped() -> None:
     rules = parse_codeowners(f"* @ada\n/{'a' * 512} @grace\n/{'b' * 511} @linus\n")
     assert [r.pattern for r in rules] == ["*", "/" + "b" * 511]
+
+
+def test_a_wildcard_directory_rule_beats_an_earlier_catch_all() -> None:
+    rules = parse_codeowners("* @ada\n/packages/ui-* @grace\n")
+    assert owners_for(rules, "packages/ui-button/src/index.ts") == ("@grace",)
+    assert owners_for(rules, "packages/core/src/index.ts") == ("@ada",)

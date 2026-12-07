@@ -19,36 +19,57 @@ from dataclasses import dataclass
 from functools import lru_cache
 
 _TOKEN = re.compile(r"(?:\\.|[^\s\\])+")  # linear: the two alternatives cannot overlap
-_ESCAPE = re.compile(r"\\(.)")
 
 # No real path pattern is this long. Longer ones are dropped so that one line cannot be made
 # arbitrarily expensive to match.
 MAX_PATTERN_CHARS = 512
 
+# One compiled path segment: literal characters as themselves, and these two markers. A backslash
+# in the pattern makes the next character literal, so ``f\*o`` matches a file named ``f*o``.
+_STAR = object()
+_ONE = object()
+_Segment = tuple[object, ...]
+_ANY_DEPTH: _Segment = ("**",)  # "**": any number of path segments, including none
+
 
 @dataclass(frozen=True)
 class OwnerRule:
-    pattern: str
+    pattern: str  # as written, escapes included
     owners: tuple[str, ...]  # as written: "@login", "@org/team", or an email
 
 
 @dataclass(frozen=True)
 class _Compiled:
-    segments: tuple[str, ...]  # "**" stands for any number of path segments, including none
+    segments: tuple[_Segment, ...]
     anchored: bool  # tied to the repository root
     min_rest: int  # path segments that must remain after the pattern is used up
     open_ended: bool  # whether more than ``min_rest`` segments may remain
 
 
-def _segment_matches(pattern: str, name: str) -> bool:
+def _compile_segment(raw: str) -> _Segment:
+    out: list[object] = []
+    chars = iter(raw)
+    for ch in chars:
+        if ch == "\\":
+            out.append(next(chars, "\\"))
+        elif ch == "*":
+            out.append(_STAR)
+        elif ch == "?":
+            out.append(_ONE)
+        else:
+            out.append(ch)
+    return tuple(out)
+
+
+def _segment_matches(pattern: _Segment, name: str) -> bool:
     """Match one path segment: ``*`` is any run of characters, ``?`` is exactly one."""
     p = n = 0
     star, mark = -1, 0
     while n < len(name):
-        if p < len(pattern) and pattern[p] == "*":
+        if p < len(pattern) and pattern[p] is _STAR:
             star, mark = p, n
             p += 1
-        elif p < len(pattern) and pattern[p] in ("?", name[n]):
+        elif p < len(pattern) and (pattern[p] is _ONE or pattern[p] == name[n]):
             p += 1
             n += 1
         elif star != -1:  # let the last ``*`` take one more character and try again
@@ -56,7 +77,7 @@ def _segment_matches(pattern: str, name: str) -> bool:
             p, n = star + 1, mark
         else:
             return False
-    return all(ch == "*" for ch in pattern[p:])
+    return all(token is _STAR for token in pattern[p:])
 
 
 @lru_cache(maxsize=4096)
@@ -65,22 +86,27 @@ def _compile(pattern: str) -> _Compiled | None:
     body = pattern.rstrip("/")
     # A slash at the start or in the middle ties the pattern to the repository root.
     anchored = "/" in body
-    segments = [s for s in body.split("/") if s]
-    if not segments:
+    raw = [s for s in body.split("/") if s]
+    if not raw:
         return None
-    last = segments[-1]
+    last = raw[-1]
     if last == "**":
         # ``docs/**`` is everything beneath ``docs/``.
-        while segments and segments[-1] == "**":
-            segments.pop()
+        while raw and raw[-1] == "**":
+            raw.pop()
         min_rest, open_ended = 1, True
     elif directory:
         min_rest, open_ended = 1, True  # a directory owns what is inside it; we only see files
-    elif "*" in last or "?" in last:
-        min_rest, open_ended = 0, False  # ``docs/*`` and ``*.js`` name files, not directories
+    elif last == "*" and anchored:
+        # ``docs/*`` and ``/*``: the files directly inside, nothing deeper. A bare ``*`` has no
+        # slash, so it is not anchored and matches every file.
+        min_rest, open_ended = 0, False
     else:
-        min_rest, open_ended = 0, True  # a plain name is that file, or all beneath that directory
-    return _Compiled(tuple(segments), anchored, min_rest, open_ended)
+        # A name, with or without wildcards, is that file, or that directory and all beneath it:
+        # ``/apps/web-*`` owns everything inside ``apps/web-admin/``.
+        min_rest, open_ended = 0, True
+    segments = tuple(_ANY_DEPTH if s == "**" else _compile_segment(s) for s in raw)
+    return _Compiled(segments, anchored, min_rest, open_ended)
 
 
 def matches(pattern: str, path: str) -> bool:
@@ -92,7 +118,7 @@ def matches(pattern: str, path: str) -> bool:
     # ``reached`` holds how many leading path segments the pattern so far can account for.
     reached = {0} if compiled.anchored else set(range(len(parts) + 1))
     for seg in compiled.segments:
-        if seg == "**":
+        if seg is _ANY_DEPTH:
             reached = set(range(min(reached), len(parts) + 1))
         else:
             reached = {i + 1 for i in reached if i < len(parts) and _segment_matches(seg, parts[i])}
@@ -118,7 +144,7 @@ def parse_codeowners(text: str) -> list[OwnerRule]:
             tokens.append(token)
         if not tokens:
             continue
-        pattern = _ESCAPE.sub(r"\1", tokens[0])
+        pattern = tokens[0]
         if pattern.startswith("!"):
             continue  # negation is not part of the CODEOWNERS dialect
         if len(pattern) > MAX_PATTERN_CHARS:
