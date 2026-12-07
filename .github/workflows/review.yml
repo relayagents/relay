@@ -6,9 +6,14 @@
 # Backend: hermes on the OpenAI provider with gpt-5.6-terra (provider-native id, no `openai/` prefix).
 # Needs the repository secret OPENAI_REVIEWER_KEY (a spend-capped key used only for reviews).
 # Without it every PR gets a visible "could not run" stub, by design.
+#
+# Trigger: `pull_request`, not `pull_request_target`. GitHub blocks `pull_request_target` on public
+# repositories by default since 2026-12-02 (#65). For a branch in this repo, `pull_request` still
+# gets the secrets; for a fork it gets none, and the reusable workflow skips forks anyway. The
+# workflow file comes from the PR's branch, which only people with write access can push to.
 name: outerloop-review
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, reopened, labeled]
 
 permissions:
