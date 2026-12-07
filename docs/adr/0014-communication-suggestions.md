@@ -28,8 +28,10 @@ Five constraints shape this.
 1. **A `suggest` tool that the agent calls; Relay never starts a review conversation.** One tool in
    the registry, with a `kind`. This ADR defines `kind="review"`; later kinds (blocked, milestone,
    collaborators) reuse the same request, events, and outcome path. The agent sends what it can see
-   locally: the repository, the pull request, the changed paths, a one-line summary, the matching
-   CODEOWNERS entries, and the recent authors of the changed paths from `git log`.
+   locally: the repository, the pull request, the changed paths, a one-line summary, the text of
+   the CODEOWNERS and policy files, and the recent authors of the changed paths from `git log`.
+   Relay matches CODEOWNERS patterns itself (the last matching pattern wins), so every agent gets
+   the same answer.
 2. **The reply separates "is a review needed" from "who".**
    `{suggestion_id, needs_review: {value, reason}, candidates: [{user, score, reasons}], unmapped}`.
    Scores rank candidates; they are not probabilities. Every candidate carries its reasons in plain
