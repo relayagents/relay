@@ -17,8 +17,15 @@ from relayagents.core.events import (
     ActionItemUpdated,
     DecisionMade,
     Event,
+    SuggestionMade,
+    SuggestionResolved,
 )
-from relayagents.core.models import ActionItemRow, DecisionRow
+from relayagents.core.models import (
+    ActionItemRow,
+    DecisionRow,
+    SuggestionRow,
+    SuggestionStatRow,
+)
 from relayagents.core.store import EventStore
 
 
@@ -80,12 +87,60 @@ async def apply(session: AsyncSession, event: Event) -> None:
             old = await session.get(DecisionRow, p.supersedes)
             if old is not None:
                 old.superseded_by = p.decision_id
+    elif isinstance(p, SuggestionMade):
+        if await session.get(SuggestionRow, p.suggestion_id) is None:
+            session.add(
+                SuggestionRow(
+                    id=p.suggestion_id,
+                    kind=p.kind,
+                    requester=event.actor.user_id,
+                    top_candidate=p.candidates[0].user if p.candidates else None,
+                    status="open",
+                    source_event_id=event.id,
+                    created_at=event.ts,
+                )
+            )
+    elif isinstance(p, SuggestionResolved):
+        await _apply_resolution(session, p, event)
     await session.flush()
+
+
+async def _apply_resolution(session: AsyncSession, p: SuggestionResolved, event: Event) -> None:
+    """Only the first resolution of a known suggestion counts, so a replay matches live state.
+
+    Being picked counts for a person. Being the top suggestion and passed over (someone else was
+    picked, or it was declined as the wrong person) counts against them; other declines do not.
+    """
+    row = await session.get(SuggestionRow, p.suggestion_id)
+    if row is None or row.status != "open":
+        return
+    row.status = p.outcome
+    row.chosen = p.chosen
+    row.resolved_at = event.ts
+    top = row.top_candidate
+    if p.outcome in ("accepted", "changed") and p.chosen:
+        (await _stat(session, p.chosen, row.kind)).accepted += 1
+    passed_over = (p.outcome == "changed" and top != p.chosen) or (
+        p.outcome == "declined" and p.reason == "wrong_person"
+    )
+    if top and passed_over:
+        (await _stat(session, top, row.kind)).rejected += 1
+
+
+async def _stat(session: AsyncSession, user_id: str, kind: str) -> SuggestionStatRow:
+    row = await session.get(SuggestionStatRow, (user_id, kind))
+    if row is None:
+        row = SuggestionStatRow(user_id=user_id, kind=kind, accepted=0, rejected=0)
+        session.add(row)
+        await session.flush()
+    return row
 
 
 async def rebuild(session: AsyncSession, store: EventStore) -> int:
     await session.execute(delete(ActionItemRow))
     await session.execute(delete(DecisionRow))
+    await session.execute(delete(SuggestionRow))
+    await session.execute(delete(SuggestionStatRow))
     n = 0
     async for event in store.iter_all():
         await apply(session, event)
@@ -138,6 +193,12 @@ async def distinct_topics(session: AsyncSession, *, limit: int = 500) -> list[st
         .limit(limit)
     )
     return [t for t, _ in (await session.execute(stmt)).all()]
+
+
+async def suggestion_stats(session: AsyncSession, kind: str) -> dict[str, tuple[int, int]]:
+    """``user_id -> (accepted, rejected)`` for one kind of suggestion."""
+    rows = await session.scalars(select(SuggestionStatRow).where(SuggestionStatRow.kind == kind))
+    return {r.user_id: (r.accepted, r.rejected) for r in rows.all()}
 
 
 def utcnow() -> datetime:

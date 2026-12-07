@@ -53,6 +53,7 @@ Adding a type: add the payload class and include it in `AnyPayload`, add a sampl
 |---|---|---|
 | `events` | **truth** | `seq` bigint cursor, `id` unique, JSON `payload`/`provenance`, `text_index` for lexical search, `embedding vector(1536)` (pgvector; JSON on SQLite), GIN full-text index on Postgres |
 | `action_items`, `decisions` | projection | rebuilt by `relay replay --rebuild-projections` |
+| `suggestions`, `suggestion_stats` | projection | each suggestion with its outcome, and per-person accepted/passed-over counts that scale reviewer ranking (ADR-0014); rebuilt by `relay replay --rebuild-projections` |
 | pgvector embeddings (`events.embedding`) | projection | rebuilt by `relay replay --rebuild-graph` |
 | knowledge graph | projection, **opt-in** | `RELAY_MEMORY_BACKEND=graphiti-kuzu`; off by default (ADR-0005) |
 | `users` | operational | identity, Slack/GitHub ids, timezone, `standup_mode`, `standup_time` |
