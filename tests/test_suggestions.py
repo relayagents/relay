@@ -638,19 +638,19 @@ async def test_suggest_refuses_oversized_or_malformed_input(
 async def test_suggest_refuses_more_matching_than_the_budget(
     client: httpx.AsyncClient, bound: Team
 ) -> None:
-    # 2000 rules x 200 files is 400000 pattern matches; the budget is 250000.
+    # 5000 rules x 250 files is 1250000 pattern matches; the budget is 1000000.
     r = await client.post(
         SUGGEST,
         json=_body(
-            paths=[f"src/f{i}.py" for i in range(200)],
-            codeowners="\n".join(f"/other{i}/ @grace-gh" for i in range(2000)),
+            paths=[f"src/f{i}.py" for i in range(250)],
+            codeowners="\n".join(f"/other{i}/ @grace-gh" for i in range(5000)),
         ),
         headers=auth(bound["ada"]["agent"]),
     )
     assert r.status_code == 400
     assert r.json()["detail"] == (
-        "too much to match: 2000 CODEOWNERS rules and 0 ignore patterns x 200 changed files;"
-        " send at most 125 paths"
+        "too much to match: 5000 CODEOWNERS rules and 0 ignore patterns x 250 changed files;"
+        " send at most 200 paths"
     )
     assert await _events(client, bound["ada"]["human"], "suggestion.made") == []
 
@@ -910,3 +910,37 @@ async def test_suggestions_stay_out_of_recall(client: httpx.AsyncClient, bound: 
     assert [h["text"] for h in r.json()["hits"]] == [
         "[report.posted] Rotated the token signing key"
     ]
+
+
+async def test_a_large_repository_fits_the_budget(client: httpx.AsyncClient, bound: Team) -> None:
+    # 1000 rules and 251 changed files is an ordinary monorepo pull request.
+    out = await _suggest_ok(
+        client,
+        bound["ada"]["agent"],
+        paths=[f"pkg{i}/src/index.ts" for i in range(251)],
+        codeowners="\n".join(f"/pkg{i}/ @grace-gh" for i in range(1000)),
+    )
+    assert out["candidates"][0]["reasons"] == ["code owner of 251 of 251 changed files"]
+
+
+async def test_suggest_reads_paths_the_way_git_quotes_them(
+    client: httpx.AsyncClient, bound: Team
+) -> None:
+    # git prints a name with non-ASCII characters quoted, with octal escapes, unless told not to.
+    out = await _suggest_ok(
+        client,
+        bound["ada"]["agent"],
+        paths=['"docs/caf\\303\\251 \\"notes\\".md"', "README.md"],
+        codeowners="/docs/ @grace-gh\n",
+    )
+    assert out["candidates"][0]["reasons"] == ["code owner of 1 of 2 changed files"]
+    (made,) = await _events(client, bound["ada"]["human"], "suggestion.made")
+    assert made["payload"]["paths"] == ['docs/café "notes".md', "README.md"]
+
+
+@pytest.mark.parametrize("path", ['"docs/bad\\377.md"', '"line\\nbreak.md"', "x" * 600_001])
+async def test_suggest_refuses_paths_it_cannot_read(
+    client: httpx.AsyncClient, bound: Team, path: str
+) -> None:
+    r = await client.post(SUGGEST, json=_body(paths=[path]), headers=auth(bound["ada"]["agent"]))
+    assert r.status_code == 422, r.text

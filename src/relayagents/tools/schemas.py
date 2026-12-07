@@ -216,15 +216,54 @@ MAX_AUTHORS = 500
 MAX_AUTHOR_CHARS = 320  # the longest valid email address
 
 
+_GIT_ESCAPES = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}
+
+
+def _git_unquote(name: str) -> str:
+    """Read a file name the way git printed it.
+
+    Without ``core.quotepath=off``, git wraps a name that has non-ASCII or special characters in
+    double quotes and writes those bytes as backslash escapes: ``"docs/caf\\303\\251.md"``. Taken
+    literally that string matches no CODEOWNERS pattern, so the file would silently get no owner.
+    """
+    if len(name) < 2 or not (name.startswith('"') and name.endswith('"')):
+        return name
+    body = name[1:-1]
+    out = bytearray()
+    i = 0
+    while i < len(body):
+        ch = body[i]
+        if ch != "\\":
+            out += ch.encode()
+            i += 1
+        elif body[i + 1 : i + 4].isdigit() and len(body[i + 1 : i + 4]) == 3:
+            try:
+                out.append(int(body[i + 1 : i + 4], 8))
+            except ValueError as exc:  # not octal, or above \\377
+                raise ValueError("a quoted path has an escape git would not write") from exc
+            i += 4
+        elif body[i + 1 : i + 2] in _GIT_ESCAPES:
+            out.append(_GIT_ESCAPES[body[i + 1]])
+            i += 2
+        else:
+            raise ValueError("a quoted path has an escape git would not write")
+    try:
+        return out.decode()
+    except UnicodeDecodeError as exc:
+        raise ValueError("a quoted path is not valid UTF-8") from exc
+
+
 class SuggestInput(ToolInput):
     repo: str = Field(
         pattern=r"^[\w.-]+/[\w.-]+$", max_length=200, description="Repository as owner/name."
     )
     paths: list[str] = Field(
         min_length=1,
+        max_length=MAX_PATHS,
         description=(
             f"Changed paths, relative to the repository root, at most {MAX_PATHS}. Output of"
-            " `git diff --name-only` given as one string, a path per line, is split."
+            " `git diff --name-only` given as one string, a path per line, is split, and names"
+            " git printed in quotes are read as git wrote them."
         ),
     )
     kind: Literal["review"] = Field(
@@ -255,12 +294,16 @@ class SuggestInput(ToolInput):
     def _check_paths(cls, paths: list[str]) -> list[str]:
         seen: dict[str, None] = {}
         for entry in paths:
+            if len(entry) > MAX_PATHS * (MAX_PATH_CHARS + 1):
+                raise ValueError(f"at most {MAX_PATHS} paths of {MAX_PATH_CHARS} characters")
             # An agent may hand over `git diff --name-only` output whole: one path per line.
             lines = [line.strip() for line in entry.splitlines()] if entry.strip() else [""]
             for line in lines:
+                if len(seen) > MAX_PATHS:
+                    break
                 if not line and len(lines) > 1:
                     continue  # blank lines inside a pasted block
-                path = line.removeprefix("./").lstrip("/")
+                path = _git_unquote(line).removeprefix("./").lstrip("/")
                 if not path or len(path) > MAX_PATH_CHARS:
                     raise ValueError(f"each path must be 1 to {MAX_PATH_CHARS} characters")
                 if any(ord(ch) < 32 or ord(ch) == 127 for ch in path):

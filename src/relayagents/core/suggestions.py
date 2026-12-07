@@ -21,10 +21,11 @@ from relayagents.core.models import UserRow
 # come from a repository, and a file can be written to be slow.
 #
 # MATCH_BUDGET is a count, (CODEOWNERS rules + ignore patterns) x changed files, checked before
-# any work so the caller can be told how many paths to send. It is not enough by itself: a match
-# usually costs microseconds, but one long wildcard pattern against one long path costs about
-# 25 ms. So MATCH_CPU_SECONDS bounds the work itself, as CPU time of the matching thread.
-MATCH_BUDGET = 250_000
+# any work so the caller can be told how many paths to send. Ordinary matches run at about
+# 600000 a second, so the budget sits a little under what the CPU limit allows. It is not enough
+# by itself: one long wildcard pattern against one long path costs about 25 ms, not microseconds.
+# So MATCH_CPU_SECONDS bounds the work itself, as CPU time of the matching thread.
+MATCH_BUDGET = 1_000_000
 MATCH_CPU_SECONDS = 2.0
 
 # GitHub's private commit address: "12345+login@users.noreply.github.com", or without the id.
