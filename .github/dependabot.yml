@@ -31,9 +31,14 @@ updates:
       timezone: "America/New_York"
     cooldown:
       default-days: 7
+    # The outerloop reviewer runs with the OpenAI key, and review.yml pins its version twice
+    # (`uses: ...@<tag>` and `reviewer_ref`). Bump it by hand, both together, never by bot.
+    ignore:
+      - dependency-name: "outerloop-science/outerloop*"
     groups:
       actions:
         patterns: ["*"]
     commit-message:
       prefix: "ci(deps)"
-    labels: ["dependencies", "outerloop:no-review"]
+    # No outerloop:no-review here: a change to what CI runs is not a trivial change.
+    labels: ["dependencies"]
