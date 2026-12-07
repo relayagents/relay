@@ -217,6 +217,11 @@ async def ask(ctx: ToolContext, inp: AskInput) -> AskOutput:
         agent = await broker.agent_for_user(session, target_user)
         question_id = new_id("q")
         thread_id = inp.thread_id or new_id("thr")
+        if inp.thread_id:
+            try:
+                await broker.check_thread(session, inp.thread_id, ctx.actor)
+            except broker.BrokerError as exc:
+                raise ToolError(str(exc)) from exc
         task = None
         if agent is not None:
             msg = Message.from_text(
@@ -231,6 +236,7 @@ async def ask(ctx: ToolContext, inp: AskInput) -> AskOutput:
                 message=msg,
                 metadata={"question_id": question_id},
                 surfaced_to=[target_user],
+                thread_checked=True,
             )
         q = Event.new(
             QuestionOpened(question_id=question_id, text=inp.question, asked_of=target_user),

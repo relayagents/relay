@@ -119,7 +119,10 @@ class ReportOutput(ToolOutput):
 class AskInput(ToolInput):
     user: str = Field(description="Teammate to ask (their user id, with or without a leading @).")
     question: str
-    thread_id: str | None = Field(default=None, description="Continue an existing conversation.")
+    thread_id: str | None = Field(
+        default=None,
+        description="Continue an existing conversation you are part of (a thread_id from an earlier ask).",
+    )
     wait_s: int = Field(
         default=0,
         ge=0,
