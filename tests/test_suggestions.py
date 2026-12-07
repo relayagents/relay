@@ -417,7 +417,9 @@ async def test_suggest_ranks_and_records(client: httpx.AsyncClient, bound: Team)
     assert made["payload"]["unmapped"] == out["unmapped"]
 
 
-async def test_suggest_policy_off_records_no_suggestion(client: httpx.AsyncClient, bound: Team) -> None:
+async def test_suggest_policy_off_records_no_suggestion(
+    client: httpx.AsyncClient, bound: Team
+) -> None:
     out = await _suggest_ok(
         client, bound["ada"]["agent"], policy='[review]\nmode = "off"\nrequest_via = "chat"\n'
     )
