@@ -58,7 +58,7 @@ class DimEmbedder:
     async def embed_query(self, text: str) -> list[float]:
         return [1.0] + [0.0] * (EMBEDDING_DIM - 1)
 
-    async def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
+    async def embed_documents(self, texts: Sequence[str]) -> list[list[float] | None]:
         return [await self.embed_query(t) for t in texts]
 
 
@@ -88,9 +88,11 @@ async def fake_semantic(
 def test_make_embedder_degrades_without_a_team_key(monkeypatch) -> None:  # type: ignore[no-untyped-def]
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     assert (
-        make_embedder(Settings(embedding_model="openai:text-embedding-3-small", _env_file=None))
+        make_embedder(
+            Settings(embedding_model="openai:text-embedding-3-small", _env_file=None)  # pyright: ignore[reportCallIssue]
+        )
         is None
-    )  # type: ignore[call-arg]
+    )
     assert make_embedder(Settings(embedding_model="nope:model", _env_file=None)) is None  # type: ignore[call-arg]
     assert make_embedder(Settings(embedding_model="", _env_file=None)) is None  # type: ignore[call-arg]
 
@@ -116,7 +118,7 @@ async def test_embedder_rejects_wrong_dimension() -> None:
 async def test_embedder_batches_and_truncates() -> None:
     emb = PydanticAIEmbedder(TestEmbeddingModel(dimensions=EMBEDDING_DIM))
     vecs = await emb.embed_documents(["a" * 20000] * 250)  # > one batch, > token limit per input
-    assert len(vecs) == 250 and all(len(v) == EMBEDDING_DIM for v in vecs)
+    assert len(vecs) == 250 and all(v is not None and len(v) == EMBEDDING_DIM for v in vecs)
 
 
 async def test_api_recall_merges_legs_with_provenance(

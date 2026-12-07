@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import httpx
+import httpx2
 import pytest
 import typer
-from click import Context
 from mcp.client.session import ClientSession
 from mcp.client.streamable_http import streamable_http_client
+from typer.core import TyperGroup
 from typer.main import get_command
 from typer.testing import CliRunner
 
@@ -70,6 +71,7 @@ def test_rest_routes_match_registry(app) -> None:  # type: ignore[no-untyped-def
 
 def test_cli_commands_match_registry() -> None:
     cmd = get_command(cli_app)
+    assert isinstance(cmd, TyperGroup)
     for spec in TOOLS:
         sub = cmd.commands[spec.name.replace("_", "-")]
         params = {p.name for p in sub.params}
@@ -78,7 +80,7 @@ def test_cli_commands_match_registry() -> None:
         # positional args are exactly what the spec says
         args = [p.name for p in sub.params if p.param_type_name == "argument"]
         assert args == list(spec.positional), spec.name
-        Context(sub).get_help()  # renders without error
+        typer.Context(sub).get_help()  # renders without error
 
 
 @pytest.mark.parametrize("value", [True, False])
@@ -121,8 +123,8 @@ async def test_rest_and_mcp_return_the_same_thing(app, client: httpx.AsyncClient
 
     async with (
         app.state.mcp.session_manager.run(),
-        httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url="http://testserver", headers=auth(tok)
+        httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=app), base_url="http://testserver", headers=auth(tok)
         ) as http,
     ):
         async with (
@@ -140,8 +142,8 @@ async def test_rest_and_mcp_return_the_same_thing(app, client: httpx.AsyncClient
 async def test_mcp_rejects_bad_token(app) -> None:  # type: ignore[no-untyped-def]
     async with (
         app.state.mcp.session_manager.run(),
-        httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app),
+        httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=app),
             base_url="http://testserver",
             headers=auth("rly_nope"),
         ) as http,

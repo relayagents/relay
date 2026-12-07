@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+from pydantic.alias_generators import to_camel
 
 from relayagents.core.ids import new_id
 
@@ -27,12 +28,20 @@ TaskState = Literal[
 
 
 class A2AModel(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="allow", serialize_by_alias=True)
+    # Fields are snake_case in Python and camelCase on the wire. The alias comes from the generator
+    # rather than from Field(alias=...), so type checkers see the field names in __init__.
+    model_config = ConfigDict(
+        alias_generator=to_camel,
+        validate_by_name=True,
+        validate_by_alias=True,
+        serialize_by_alias=True,
+        extra="allow",
+    )
 
 
 class AgentCapabilities(A2AModel):
     streaming: bool = False
-    push_notifications: bool = Field(default=False, alias="pushNotifications")
+    push_notifications: bool = False
     extensions: list[dict[str, Any]] = Field(default_factory=list)
 
 
@@ -46,8 +55,8 @@ class AgentSkill(A2AModel):
 
 class AgentInterface(A2AModel):
     url: str
-    protocol_binding: str = Field(default="JSONRPC", alias="protocolBinding")
-    protocol_version: str = Field(default="1.0", alias="protocolVersion")
+    protocol_binding: str = "JSONRPC"
+    protocol_version: str = "1.0"
 
 
 class AgentProvider(A2AModel):
@@ -59,31 +68,25 @@ class AgentCard(A2AModel):
     name: str
     description: str = ""
     version: str = "0.1.0"
-    supported_interfaces: list[AgentInterface] = Field(
-        default_factory=list, alias="supportedInterfaces"
-    )
+    supported_interfaces: list[AgentInterface] = Field(default_factory=list)
     provider: AgentProvider | None = None
-    documentation_url: str | None = Field(default=None, alias="documentationUrl")
+    documentation_url: str | None = None
     capabilities: AgentCapabilities = Field(default_factory=AgentCapabilities)
-    default_input_modes: list[str] = Field(
-        default_factory=lambda: ["text/plain"], alias="defaultInputModes"
-    )
-    default_output_modes: list[str] = Field(
-        default_factory=lambda: ["text/plain"], alias="defaultOutputModes"
-    )
+    default_input_modes: list[str] = Field(default_factory=lambda: ["text/plain"])
+    default_output_modes: list[str] = Field(default_factory=lambda: ["text/plain"])
     skills: list[AgentSkill] = Field(default_factory=list)
 
 
 class Part(A2AModel):
     text: str | None = None
     data: dict[str, Any] | None = None
-    media_type: str | None = Field(default=None, alias="mediaType")
+    media_type: str | None = None
 
 
 class Message(A2AModel):
-    message_id: str = Field(default_factory=lambda: new_id("msg"), alias="messageId")
-    context_id: str | None = Field(default=None, alias="contextId")
-    task_id: str | None = Field(default=None, alias="taskId")
+    message_id: str = Field(default_factory=lambda: new_id("msg"))
+    context_id: str | None = None
+    task_id: str | None = None
     role: Literal["user", "agent"] = "user"
     parts: list[Part] = Field(default_factory=list)
     metadata: dict[str, Any] = Field(default_factory=dict)
@@ -104,14 +107,14 @@ class TaskStatus(A2AModel):
 
 
 class Artifact(A2AModel):
-    artifact_id: str = Field(default_factory=lambda: new_id("art"), alias="artifactId")
+    artifact_id: str = Field(default_factory=lambda: new_id("art"))
     name: str | None = None
     parts: list[Part] = Field(default_factory=list)
 
 
 class Task(A2AModel):
     id: str
-    context_id: str = Field(alias="contextId")
+    context_id: str
     status: TaskStatus
     artifacts: list[Artifact] = Field(default_factory=list)
     history: list[Message] = Field(default_factory=list)

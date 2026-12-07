@@ -21,6 +21,7 @@ from relayagents.core.queue import (
     job_deserializer,
     job_serializer,
 )
+from relayagents.core.store import rows_matched
 from relayagents.ingest.fixture import FixtureTranscriber
 
 log = structlog.get_logger()
@@ -61,7 +62,7 @@ async def transcribe_meeting(ctx: dict[str, Any], meeting_id: str) -> str:
         meeting = await session.get(MeetingRow, meeting_id)
         if meeting is None:
             raise KeyError(meeting_id)
-        if not claimed.rowcount:
+        if not rows_matched(claimed):
             log.warning("meeting.transcribe_skipped", meeting_id=meeting_id, status=meeting.status)
             return meeting.transcript_path or ""
         if not meeting.audio_path:
@@ -102,7 +103,7 @@ async def _finish(db: Database, meeting_id: str, **values: Any) -> bool:
             .values(**values)
         )
         await session.commit()
-    return bool(result.rowcount)
+    return bool(rows_matched(result))
 
 
 _DIARIZED_LABEL = re.compile(r"SPEAKER_\d+")

@@ -15,6 +15,7 @@ gh repo fork relayagents/relay --clone && cd relay
 uv sync --extra graph
 uv run pytest -q
 uv run ruff check src tests && uv run ruff format --check src tests
+uv run pyright
 ```
 
 Tests run against SQLite and need no services. The Postgres migration and a compose config check

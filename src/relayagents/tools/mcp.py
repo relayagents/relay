@@ -8,6 +8,7 @@ from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
+from pydantic import AnyHttpUrl
 
 from relayagents.api.auth import RelayTokenVerifier, principal_from_access_token
 from relayagents.tools._signature import mirror_signature
@@ -53,8 +54,8 @@ def build_mcp_server(services: Services) -> MCPServer:
         # Relay tokens are opaque rows in this server's own token table, so RelayTokenVerifier is
         # the audience check; there is no RFC 8707 resource on them for the SDK to compare.
         "auth": AuthSettings(
-            issuer_url=public,
-            resource_server_url=f"{public}/mcp",
+            issuer_url=AnyHttpUrl(public),
+            resource_server_url=AnyHttpUrl(f"{public}/mcp"),
             required_scopes=["tools"],
             validate_token_resource=False,
         ),

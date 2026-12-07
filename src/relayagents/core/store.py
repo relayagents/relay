@@ -5,9 +5,9 @@ from __future__ import annotations
 import re
 from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, cast
 
-from sqlalchemy import func, select
+from sqlalchemy import CursorResult, Result, Table, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from relayagents.core.events import Event
@@ -125,6 +125,12 @@ def event_to_row(event: Event, *, embedding: list[float] | None = None) -> Event
     )
 
 
+def rows_matched(result: Result[Any]) -> int:
+    """Rows an UPDATE or DELETE matched. ``session.execute`` is typed as returning ``Result``; for
+    those statements it is a ``CursorResult``, the type that carries ``rowcount``."""
+    return cast(CursorResult[Any], result).rowcount
+
+
 class EventStore:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
@@ -226,7 +232,7 @@ class EventStore:
             return
         from sqlalchemy import bindparam, update
 
-        table = EventRow.__table__
+        table = cast(Table, EventRow.__table__)
         stmt = (
             update(table)
             .where(table.c.id == bindparam("event_id"))

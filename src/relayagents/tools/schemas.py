@@ -153,9 +153,12 @@ class RequestApprovalInput(ToolInput):
     )
 
 
+ApprovalStatus = Literal["pending", "approved", "denied", "expired"]
+
+
 class RequestApprovalOutput(ToolOutput):
     approval_id: str
-    status: Literal["pending", "approved", "denied", "expired"]
+    status: ApprovalStatus
     edited_action: str | None = None
     requested_of: str
     notified: bool = Field(
