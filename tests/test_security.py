@@ -613,3 +613,38 @@ async def test_raw_events_cannot_change_a_teammates_item(
         headers=auth(team["linus"]["human"]),
     )
     assert r.status_code == 201, r.text
+
+
+async def test_published_questions_do_not_make_you_a_participant(
+    client: httpx.AsyncClient, services, team
+) -> None:  # type: ignore[no-untyped-def]
+    # Review of #31: question.opened is publishable on POST /v1/events with any thread_id, so
+    # counting it would let linus join ada and grace's thread, or name anyone as asked_of.
+    from relayagents.core.events import Actor, Event, QuestionOpened
+    from relayagents.core.store import EventStore
+
+    thread = (await _ask(client, team["ada"]["agent"], "grace")).json()["thread_id"]
+    r = await client.post(
+        "/v1/events",
+        json={
+            "payload": {"type": "question.opened", "question_id": "q_x", "text": "me too?"},
+            "thread_id": thread,
+        },
+        headers=auth(team["linus"]["agent"]),
+    )
+    assert r.status_code == 201, r.text
+    r = await _ask(client, team["linus"]["agent"], "grace", thread)
+    assert r.status_code == 400, r.text
+    # extraction files a meeting's open questions under the meeting; that is not a conversation
+    async with services.db.session() as session:
+        await EventStore(session).append(
+            Event.new(
+                QuestionOpened(question_id="q_m", text="Who owns the cache?", asked_of="grace"),
+                actor=Actor.system("relay.extractor"),
+                source="meeting",
+                thread_id="mtg_q",
+            )
+        )
+        await session.commit()
+    r = await _ask(client, team["grace"]["agent"], "ada", "mtg_q")
+    assert r.status_code == 400, r.text
