@@ -256,6 +256,38 @@ async def test_resolve_identities(services: Services, team: dict[str, dict[str, 
     assert unmapped == ["@nobody-gh", "@relayagents/core", "stranger@example.com"]
 
 
+async def test_resolve_identities_leaves_shared_bindings_unmapped(
+    services: Services, team: dict[str, dict[str, str]]
+) -> None:
+    # Each person types in their own GitHub login and email, and nothing verifies them, so two
+    # people can hold the same one. Relay does not pick between them.
+    async with services.db.session() as session:
+        ada = await session.get(UserRow, "ada")
+        grace = await session.get(UserRow, "grace")
+        linus = await session.get(UserRow, "linus")
+        assert ada is not None and grace is not None and linus is not None
+        ada.github_login = "ada-gh"
+        grace.github_login, grace.email = "shared-gh", "pair@example.com"
+        linus.github_login, linus.email = "Shared-GH", "Pair@Example.com"
+        await session.commit()
+
+        mapped, unmapped = await resolve_identities(
+            session,
+            [
+                "@shared-gh",
+                "pair@example.com",
+                "shared-gh@users.noreply.github.com",
+                "@ada-gh",
+            ],
+        )
+    assert mapped == {"@ada-gh": "ada"}
+    assert unmapped == [
+        "@shared-gh",
+        "pair@example.com",
+        "shared-gh@users.noreply.github.com",
+    ]
+
+
 async def test_resolve_identities_with_nobody_bound(
     services: Services, team: dict[str, dict[str, str]]
 ) -> None:

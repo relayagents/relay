@@ -33,16 +33,21 @@ async def resolve_identities(
 
     Returns ``(identity as given -> user id, sorted identities that match nobody)``. Matching
     ignores case. A team handle (``@org/team``) is never mapped: Relay does not know who is on it.
-    Nobody is guessed; an identity either matches a bound login or email, or it is unmapped.
+    Nobody is guessed: an identity matches exactly one user's bound login or email, or it is
+    unmapped. These bindings are self-declared, and git author emails can be forged, so the result
+    is fit for ranking a suggestion a person will read, not for deciding who someone is.
     """
-    by_login: dict[str, str] = {}
-    by_email: dict[str, str] = {}
+    # A login or email held by more than one user maps to nobody. Each person types in their own
+    # and nothing verifies it yet (#27), so picking one of them would let a member be suggested,
+    # and counted, under a teammate's identity.
+    by_login: dict[str, str | None] = {}
+    by_email: dict[str, str | None] = {}
     rows = await session.execute(select(UserRow.id, UserRow.github_login, UserRow.email))
     for user_id, login, email in rows.all():
-        if login:
-            by_login.setdefault(login.lower(), user_id)
-        if email:
-            by_email.setdefault(email.lower(), user_id)
+        for index, value in ((by_login, login), (by_email, email)):
+            if value:
+                key = value.strip().lower()
+                index[key] = user_id if key not in index else None
 
     mapped: dict[str, str] = {}
     unmapped: set[str] = set()
