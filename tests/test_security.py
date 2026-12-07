@@ -535,7 +535,7 @@ async def test_cannot_ask_into_a_thread_you_are_not_part_of(
         "params": {"message": {"role": "user", "contextId": thread, "parts": [{"text": "hi"}]}},
     }
     r = await client.post(
-        "/a2a/agents/grace.hermes", json=send, headers=auth(team["linus"]["agent"])
+        "/a2a/agents/grace.claude-code", json=send, headers=auth(team["linus"]["agent"])
     )
     assert "not a conversation you are part of" in r.json()["error"]["message"]
     assert await _non_audit_events(services) == before
@@ -557,7 +557,7 @@ async def test_participants_can_continue_a_thread(client: httpx.AsyncClient, tea
         "params": {"message": {"role": "user", "contextId": thread, "parts": [{"text": "hi"}]}},
     }
     r = await client.post(
-        "/a2a/agents/grace.hermes", json=send, headers=auth(team["linus"]["agent"])
+        "/a2a/agents/grace.claude-code", json=send, headers=auth(team["linus"]["agent"])
     )
     assert r.json()["result"]["contextId"] == thread, r.text
 
@@ -574,7 +574,7 @@ async def test_the_assignee_can_ask_in_an_items_thread(
         await broker.send_message(
             session,
             from_actor=PM_ACTOR,
-            to_agent="grace.hermes",
+            to_agent="grace.claude-code",
             message=Message.from_text("Ship the cache", context_id="item_pm"),
             surfaced_to=["grace"],
             thread_checked=True,
@@ -584,3 +584,37 @@ async def test_the_assignee_can_ask_in_an_items_thread(
     assert r.status_code == 200 and r.json()["thread_id"] == "item_pm", r.text
     r = await _ask(client, team["linus"]["agent"], "ada", "item_pm")
     assert r.status_code == 400
+
+
+async def test_raw_events_cannot_change_a_teammates_item(
+    client: httpx.AsyncClient, services, team
+) -> None:  # type: ignore[no-untyped-def]
+    # #32 again, one layer down: POST /v1/events published action_item.closed and .updated as-is,
+    # so a teammate could close the item, or reassign it to themselves and then close it.
+    await _create_item(client, team["ada"]["human"], "item_raw", "grace")
+    before = await _non_audit_events(services)
+    for payload in (
+        {"type": "action_item.closed", "item_id": "item_raw"},
+        {"type": "action_item.updated", "item_id": "item_raw", "assignee": "linus"},
+        {"type": "action_item.updated", "item_id": "item_raw", "status": "blocked"},
+    ):
+        r = await client.post(
+            "/v1/events", json={"payload": payload}, headers=auth(team["linus"]["agent"])
+        )
+        assert r.status_code == 403 and "assigned to grace" in r.json()["detail"], r.text
+    assert await _non_audit_events(services) == before
+    # the assignee may hand it off, and then the new assignee owns it
+    r = await client.post(
+        "/v1/events",
+        json={
+            "payload": {"type": "action_item.updated", "item_id": "item_raw", "assignee": "linus"}
+        },
+        headers=auth(team["grace"]["agent"]),
+    )
+    assert r.status_code == 201, r.text
+    r = await client.post(
+        "/v1/events",
+        json={"payload": {"type": "action_item.closed", "item_id": "item_raw"}},
+        headers=auth(team["linus"]["human"]),
+    )
+    assert r.status_code == 201, r.text
