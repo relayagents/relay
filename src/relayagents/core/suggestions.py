@@ -1,0 +1,117 @@
+"""Who should hear about a change: mapping identities to members, and ranking them (ADR-0014).
+
+Deterministic code, no model. ``score_reviewers`` is pure; ``resolve_identities`` reads ``users``.
+A score ranks candidates against each other. It is not a probability.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from relayagents.core.models import UserRow
+
+# GitHub's private commit address: "12345+login@users.noreply.github.com", or without the id.
+_NOREPLY = re.compile(r"^(?:\d+\+)?([a-z0-9-]+)@users\.noreply\.github\.com$")
+
+
+@dataclass(frozen=True)
+class Scored:
+    user: str
+    score: float
+    reasons: tuple[str, ...]
+
+
+async def resolve_identities(
+    session: AsyncSession, identities: Iterable[str]
+) -> tuple[dict[str, str], list[str]]:
+    """Map CODEOWNERS owners and git author emails to Relay users.
+
+    Returns ``(identity as given -> user id, sorted identities that match nobody)``. Matching
+    ignores case. A team handle (``@org/team``) is never mapped: Relay does not know who is on it.
+    Nobody is guessed; an identity either matches a bound login or email, or it is unmapped.
+    """
+    by_login: dict[str, str] = {}
+    by_email: dict[str, str] = {}
+    rows = await session.execute(select(UserRow.id, UserRow.github_login, UserRow.email))
+    for user_id, login, email in rows.all():
+        if login:
+            by_login.setdefault(login.lower(), user_id)
+        if email:
+            by_email.setdefault(email.lower(), user_id)
+
+    mapped: dict[str, str] = {}
+    unmapped: set[str] = set()
+    for identity in identities:
+        key = identity.strip().removeprefix("@").lower()
+        if not key:
+            continue
+        user_id: str | None
+        if "/" in key:
+            user_id = None
+        elif (noreply := _NOREPLY.match(key)) is not None:
+            user_id = by_login.get(noreply.group(1))
+        elif "@" in key:
+            user_id = by_email.get(key)
+        else:
+            user_id = by_login.get(key)
+        if user_id is None:
+            unmapped.add(identity)
+        else:
+            mapped[identity] = user_id
+    return mapped, sorted(unmapped)
+
+
+def score_reviewers(
+    *,
+    paths: Sequence[str],
+    owners_by_path: Mapping[str, Sequence[str]],
+    commits_by_user: Mapping[str, int],
+    total_commits: int,
+    stats: Mapping[str, tuple[int, int]],
+    requester: str,
+    w_ownership: float,
+    w_familiarity: float,
+    prior: float,
+) -> list[Scored]:
+    """Rank possible reviewers, best first, each with the reasons in plain words.
+
+    ``ownership`` is the share of the changed files a person owns; ``familiarity`` is their share
+    of the recent commits to those files (``total_commits`` counts every author, mapped or not).
+    Their sum, weighted, is scaled by how often the person's earlier suggestions were taken up:
+    ``(accepted + prior) / (accepted + rejected + prior)``, which is 1 with no history and falls
+    slowly, so a few declines do not bury anyone. The requester is never a candidate.
+    """
+    owned: dict[str, int] = {}
+    for path in paths:
+        for user in set(owners_by_path.get(path, ())):
+            owned[user] = owned.get(user, 0) + 1
+
+    scored: list[Scored] = []
+    for user in set(owned) | set(commits_by_user):
+        if user == requester:
+            continue
+        n_owned = owned.get(user, 0)
+        commits = commits_by_user.get(user, 0)
+        ownership = n_owned / len(paths) if paths else 0.0
+        familiarity = commits / total_commits if total_commits > 0 else 0.0
+        accepted, rejected = stats.get(user, (0, 0))
+        factor = (accepted + prior) / (accepted + rejected + prior)
+        score = round((w_ownership * ownership + w_familiarity * familiarity) * factor, 3)
+        if score <= 0:
+            continue
+        reasons: list[str] = []
+        if n_owned:
+            reasons.append(f"code owner of {n_owned} of {len(paths)} changed files")
+        if commits and total_commits > 0:
+            reasons.append(f"wrote {commits} of the last {total_commits} commits to these files")
+        if accepted + rejected:
+            reasons.append(
+                f"earlier suggestions accepted {accepted} of {accepted + rejected} times"
+            )
+        scored.append(Scored(user=user, score=score, reasons=tuple(reasons)))
+    return sorted(scored, key=lambda s: (-s.score, s.user))

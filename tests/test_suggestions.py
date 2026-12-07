@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import pytest
+from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from relayagents.core import projections
+from relayagents.core.config import Settings
 from relayagents.core.events import (
     Actor,
     Event,
@@ -12,8 +15,9 @@ from relayagents.core.events import (
     SuggestionMade,
     SuggestionResolved,
 )
-from relayagents.core.models import SuggestionRow
+from relayagents.core.models import SuggestionRow, UserRow
 from relayagents.core.store import EventStore
+from relayagents.core.suggestions import resolve_identities, score_reviewers
 from relayagents.tools.context import Services
 
 # ---- projections ----------------------------------------------------------------------------
@@ -117,3 +121,143 @@ async def test_suggestion_without_candidates_has_no_top_candidate(services: Serv
         row = await session.get(SuggestionRow, "sug_1")
         assert row is not None and row.top_candidate is None and row.status == "declined"
         assert await projections.suggestion_stats(session, "review") == {}
+
+
+# ---- scoring --------------------------------------------------------------------------------
+
+WEIGHTS = {"w_ownership": 1.0, "w_familiarity": 1.0, "prior": 5.0}
+
+
+def test_scoring_settings_defaults_and_bounds(settings: Settings) -> None:
+    assert (
+        settings.suggest_weight_ownership,
+        settings.suggest_weight_familiarity,
+        settings.suggest_outcome_prior,
+    ) == (1.0, 1.0, 5.0)
+    # A prior of zero would divide by zero for someone with no history.
+    with pytest.raises(ValidationError):
+        Settings(suggest_outcome_prior=0, _env_file=None)  # type: ignore[call-arg]
+    with pytest.raises(ValidationError):
+        Settings(suggest_weight_ownership=-1, _env_file=None)  # type: ignore[call-arg]
+
+
+def test_score_reviewers_ranks_and_explains() -> None:
+    paths = ["src/api/auth.py", "src/api/users.py", "docs/x.md", "README.md"]
+    out = score_reviewers(
+        paths=paths,
+        owners_by_path={
+            p: (["ada", "grace"] if p.startswith("src/api/") else ["ada"]) for p in paths
+        },
+        commits_by_user={"grace": 12, "linus": 6, "ada": 2},
+        total_commits=20,
+        stats={"linus": (1, 17)},
+        requester="ada",
+        **WEIGHTS,
+    )
+    assert [(s.user, s.score) for s in out] == [("grace", 1.1), ("linus", 0.078)]
+    assert out[0].reasons == (
+        "code owner of 2 of 4 changed files",
+        "wrote 12 of the last 20 commits to these files",
+    )
+    assert out[1].reasons == (
+        "wrote 6 of the last 20 commits to these files",
+        "earlier suggestions accepted 1 of 18 times",
+    )
+
+
+def test_score_reviewers_requester_only_gives_no_candidates() -> None:
+    assert (
+        score_reviewers(
+            paths=["a.py"],
+            owners_by_path={"a.py": ["ada"]},
+            commits_by_user={"ada": 3},
+            total_commits=3,
+            stats={},
+            requester="ada",
+            **WEIGHTS,
+        )
+        == []
+    )
+
+
+def test_score_reviewers_breaks_ties_by_user_id() -> None:
+    out = score_reviewers(
+        paths=["a.py"],
+        owners_by_path={"a.py": ["linus", "grace"]},
+        commits_by_user={},
+        total_commits=0,
+        stats={},
+        requester="ada",
+        **WEIGHTS,
+    )
+    assert [(s.user, s.score) for s in out] == [("grace", 1.0), ("linus", 1.0)]
+
+
+def test_score_reviewers_weights_change_the_order() -> None:
+    args = {
+        "paths": ["a.py"],
+        "owners_by_path": {"a.py": ["grace"]},
+        "commits_by_user": {"linus": 9},
+        "total_commits": 10,
+        "stats": {},
+        "requester": "ada",
+        "prior": 5.0,
+    }
+    owner_first = score_reviewers(w_ownership=1.0, w_familiarity=1.0, **args)
+    author_first = score_reviewers(w_ownership=0.5, w_familiarity=1.0, **args)
+    assert [s.user for s in owner_first] == ["grace", "linus"]
+    assert [s.user for s in author_first] == ["linus", "grace"]
+
+
+def test_score_reviewers_without_paths_or_commits_is_empty() -> None:
+    assert (
+        score_reviewers(
+            paths=[],
+            owners_by_path={},
+            commits_by_user={"grace": 0},
+            total_commits=0,
+            stats={},
+            requester="ada",
+            **WEIGHTS,
+        )
+        == []
+    )
+
+
+async def test_resolve_identities(services: Services, team: dict[str, dict[str, str]]) -> None:
+    async with services.db.session() as session:
+        grace = await session.get(UserRow, "grace")
+        linus = await session.get(UserRow, "linus")
+        assert grace is not None and linus is not None
+        grace.github_login, grace.email = "Grace-GH", "grace@example.com"
+        linus.github_login = "linus-gh"
+        await session.commit()
+
+        mapped, unmapped = await resolve_identities(
+            session,
+            [
+                "@grace-gh",
+                "GRACE@example.com",
+                "1234+grace-gh@users.noreply.github.com",
+                "linus-gh",
+                "linus-gh@users.noreply.github.com",
+                "@relayagents/core",
+                "stranger@example.com",
+                "@nobody-gh",
+            ],
+        )
+    assert mapped == {
+        "@grace-gh": "grace",
+        "GRACE@example.com": "grace",
+        "1234+grace-gh@users.noreply.github.com": "grace",
+        "linus-gh": "linus",
+        "linus-gh@users.noreply.github.com": "linus",
+    }
+    assert unmapped == ["@nobody-gh", "@relayagents/core", "stranger@example.com"]
+
+
+async def test_resolve_identities_with_nobody_bound(
+    services: Services, team: dict[str, dict[str, str]]
+) -> None:
+    async with services.db.session() as session:
+        assert await resolve_identities(session, ["@grace-gh", ""]) == ({}, ["@grace-gh"])
