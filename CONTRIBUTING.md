@@ -72,11 +72,10 @@ The same workflow, with four differences:
 
 Dependabot (`.github/dependabot.yml`) opens update PRs every Monday: one PR with all minor and patch
 bumps for Python packages, one per major bump, and one for GitHub Actions. It waits a week before
-proposing a new release; security fixes arrive at once. Python PRs are labeled
-`outerloop:no-review`, because workflows that Dependabot triggers get no Actions secrets, so the
-advisory reviewer cannot run on them. Actions PRs are not, since they change what CI runs. The
-outerloop reviewer itself is never bumped by Dependabot: `review.yml` pins it twice (`uses:` and
-`reviewer_ref`), so bump both by hand in one PR.
+proposing a new release; security fixes arrive at once. Workflows that Dependabot triggers get no
+Actions secrets, so the advisory reviewer posts a "could not run" note instead of a review; the
+maintainer review is what remains. The outerloop reviewer itself is never bumped by Dependabot:
+`review.yml` pins it twice (`uses:` and `reviewer_ref`), so bump both by hand in one PR.
 
 CI is what decides whether a bump is safe: tests, lint, types, both migrations, and the image
 builds all run on the PR. Before merging, read the changelog of any major bump. A green CI only
