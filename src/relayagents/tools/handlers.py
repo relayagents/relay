@@ -34,7 +34,12 @@ from relayagents.core.indexing import index_later
 from relayagents.core.models import ActionItemRow, SuggestionRow, UserRow
 from relayagents.core.permissions import is_forbidden, policy_for
 from relayagents.core.projections import apply as project
-from relayagents.core.projections import list_decisions, list_items, suggestion_stats
+from relayagents.core.projections import (
+    apply_resolution,
+    list_decisions,
+    list_items,
+    suggestion_stats,
+)
 from relayagents.core.protocols import MemoryHit
 from relayagents.core.redact import redact
 from relayagents.core.repo_policy import parse_policy
@@ -583,8 +588,11 @@ async def resolve_suggestion(
             source=_source_for(ctx),
             thread_id=sid,
         )
+        # Claim first: of two answers that arrive together, exactly one gets through, and the
+        # other leaves no event behind.
+        if not await apply_resolution(session, ev):
+            raise ToolError(f"suggestion {sid} is already resolved")
         await EventStore(session).append(ev)
-        await project(session, ev)
         await session.commit()
     return ResolveSuggestionOutput(event_id=ev.id, status=outcome)
 

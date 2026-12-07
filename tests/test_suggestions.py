@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from typing import Any
 
@@ -775,3 +776,62 @@ async def test_one_teammate_cannot_bury_another(client: httpx.AsyncClient, bound
         out = await _suggest_ok(client, bound[who]["agent"])
         assert [(c["user"], c["score"]) for c in out["candidates"]] == [("grace", 0.5)], who
         assert out["candidates"][0]["reasons"][-1] == "earlier suggestions accepted 0 of 5 times"
+
+
+# ---- answers that arrive together -----------------------------------------------------------
+
+
+async def _live_and_rebuilt(services: Services) -> tuple[dict[str, Any], dict[str, Any]]:
+    async with services.db.session() as session:
+        live = await projections.suggestion_stats(session, "review")
+        await projections.rebuild(session, EventStore(session))
+        await session.commit()
+        return live, await projections.suggestion_stats(session, "review")
+
+
+async def test_two_answers_at_once_record_one(
+    client: httpx.AsyncClient, bound: Team, services: Services
+) -> None:
+    # A retry after a timeout, or the human's CLI and their agent answering together.
+    agent = auth(bound["ada"]["agent"])
+    trials = 30
+    for _ in range(trials):
+        sid = (await _suggest_ok(client, bound["ada"]["agent"]))["suggestion_id"]
+        answers = await asyncio.gather(
+            client.post(
+                RESOLVE,
+                json={"suggestion_id": sid, "outcome": "changed", "chosen": "linus"},
+                headers=agent,
+            ),
+            client.post(RESOLVE, json={"suggestion_id": sid, "outcome": "accepted"}, headers=agent),
+        )
+        assert sorted(r.status_code for r in answers) == [200, 400], [r.text for r in answers]
+    resolved = await client.get(
+        "/v1/events",
+        params={"type": ["suggestion.resolved"], "limit": 500},
+        headers=auth(bound["ada"]["human"]),
+    )
+    assert len(resolved.json()) == trials
+    live, rebuilt = await _live_and_rebuilt(services)
+    assert live == rebuilt
+    assert sum(a for a, _ in live.values()) == trials  # one person was picked each time
+
+
+async def test_answers_to_different_suggestions_at_once_all_count(
+    client: httpx.AsyncClient, bound: Team, services: Services
+) -> None:
+    agent = auth(bound["ada"]["agent"])
+    trials = 15
+    for _ in range(trials):
+        sids = [(await _suggest_ok(client, bound["ada"]["agent"]))["suggestion_id"] for _ in "ab"]
+        answers = await asyncio.gather(
+            *(
+                client.post(
+                    RESOLVE, json={"suggestion_id": sid, "outcome": "accepted"}, headers=agent
+                )
+                for sid in sids
+            )
+        )
+        assert [r.status_code for r in answers] == [200, 200], [r.text for r in answers]
+    live, rebuilt = await _live_and_rebuilt(services)
+    assert live == rebuilt == {"grace": (2 * trials, 0)}
