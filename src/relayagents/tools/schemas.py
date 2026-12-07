@@ -102,7 +102,10 @@ class ReportInput(ToolInput):
         default=None, description="An existing action item this relates to (see my_items)."
     )
     link: str | None = Field(default=None, description="PR, commit, doc, or issue URL.")
-    close_item: bool = Field(default=False, description="Also close the action item.")
+    close_item: bool = Field(
+        default=False,
+        description="Also close the action item. Only its assignee may close an assigned item.",
+    )
 
 
 class ReportOutput(ToolOutput):
