@@ -500,3 +500,82 @@ async def test_an_unassigned_item_can_be_closed_by_anyone(client: httpx.AsyncCli
         headers=auth(team["linus"]["agent"]),
     )
     assert r.status_code == 200 and r.json()["closed_item_id"] == "item_u"
+
+
+async def _ask(client: httpx.AsyncClient, tok: str, user: str, thread_id: str | None = None):  # type: ignore[no-untyped-def]
+    body = {"user": user, "question": "status?"}
+    if thread_id is not None:
+        body["thread_id"] = thread_id
+    return await client.post(f"{TOOLS_PREFIX}/ask", json=body, headers=auth(tok))
+
+
+async def test_cannot_ask_into_a_thread_you_are_not_part_of(
+    client: httpx.AsyncClient, services, team
+) -> None:  # type: ignore[no-untyped-def]
+    # #31: ask took any caller-chosen thread_id, so a caller could post into someone else's
+    # conversation, or into a thread that is not a conversation at all (a meeting, tokens:<user>).
+    thread = (await _ask(client, team["ada"]["agent"], "grace")).json()["thread_id"]
+    before = await _non_audit_events(services)
+    for foreign in (thread, "tokens:grace", "user:grace", "thr_made_up"):
+        r = await _ask(client, team["linus"]["agent"], "grace", foreign)
+        assert (
+            r.status_code == 400 and "not a conversation you are part of" in r.json()["detail"]
+        ), (foreign, r.text)
+    assert await _non_audit_events(services) == before
+    # the same id through the A2A binding, as a new task in that context
+    send = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "message/send",
+        "params": {"message": {"role": "user", "contextId": thread, "parts": [{"text": "hi"}]}},
+    }
+    r = await client.post(
+        "/a2a/agents/grace.hermes", json=send, headers=auth(team["linus"]["agent"])
+    )
+    assert "not a conversation you are part of" in r.json()["error"]["message"]
+    assert await _non_audit_events(services) == before
+
+
+async def test_participants_can_continue_a_thread(client: httpx.AsyncClient, team) -> None:  # type: ignore[no-untyped-def]
+    thread = (await _ask(client, team["ada"]["agent"], "grace")).json()["thread_id"]
+    # the person asked may reply in it, from their human token too
+    r = await _ask(client, team["grace"]["human"], "ada", thread)
+    assert r.status_code == 200 and r.json()["thread_id"] == thread, r.text
+    # the asker may bring someone else in
+    r = await _ask(client, team["ada"]["human"], "linus", thread)
+    assert r.status_code == 200 and r.json()["thread_id"] == thread, r.text
+    # who then takes part, and may continue it through the A2A binding as well
+    send = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "message/send",
+        "params": {"message": {"role": "user", "contextId": thread, "parts": [{"text": "hi"}]}},
+    }
+    r = await client.post(
+        "/a2a/agents/grace.hermes", json=send, headers=auth(team["linus"]["agent"])
+    )
+    assert r.json()["result"]["contextId"] == thread, r.text
+
+
+async def test_the_assignee_can_ask_in_an_items_thread(
+    client: httpx.AsyncClient, services, team
+) -> None:  # type: ignore[no-untyped-def]
+    # The PM opens each dispatched item's conversation under the item id; the assignee is in it.
+    from relayagents.api.a2a_broker import broker
+    from relayagents.api.a2a_broker.types import Message
+    from relayagents.workers.pm import PM_ACTOR
+
+    async with services.db.session() as session:
+        await broker.send_message(
+            session,
+            from_actor=PM_ACTOR,
+            to_agent="grace.hermes",
+            message=Message.from_text("Ship the cache", context_id="item_pm"),
+            surfaced_to=["grace"],
+            thread_checked=True,
+        )
+        await session.commit()
+    r = await _ask(client, team["grace"]["agent"], "ada", "item_pm")
+    assert r.status_code == 200 and r.json()["thread_id"] == "item_pm", r.text
+    r = await _ask(client, team["linus"]["agent"], "ada", "item_pm")
+    assert r.status_code == 400

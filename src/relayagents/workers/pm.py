@@ -107,6 +107,7 @@ async def dispatch(
             metadata={"item_id": p.item_id, "kind": "action_item"},
             surfaced_to=[p.assignee],
             provenance=Provenance(parent_event_ids=[ev.id]),
+            thread_checked=True,  # the PM names each item's conversation after the item
         )
         out["tasks"].append({"task_id": task.id, "to": agent.id, "item_id": p.item_id})
         if chat is not None:
