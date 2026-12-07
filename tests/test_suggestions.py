@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 import httpx
@@ -10,6 +11,7 @@ from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from relayagents.core import projections
+from relayagents.core.codeowners import parse_codeowners
 from relayagents.core.config import Settings
 from relayagents.core.events import (
     Actor,
@@ -20,7 +22,8 @@ from relayagents.core.events import (
 )
 from relayagents.core.models import SuggestionRow, UserRow
 from relayagents.core.store import EventStore
-from relayagents.core.suggestions import resolve_identities, score_reviewers
+from relayagents.core.suggestions import match_paths, resolve_identities, score_reviewers
+from relayagents.tools import handlers
 from relayagents.tools.context import Services
 from relayagents.tools.rest import TOOLS_PREFIX
 from tests.conftest import auth
@@ -681,3 +684,47 @@ async def test_suggest_caps_paths_after_splitting(client: httpx.AsyncClient, bou
     r = await client.post(SUGGEST, json=_body(paths=[block]), headers=auth(bound["ada"]["agent"]))
     assert r.status_code == 422, r.text
     assert "at most 500 paths" in r.text
+
+
+# ---- matching cost --------------------------------------------------------------------------
+
+SLOW_PATTERN = "*" + "a" * 509 + "b"  # about 25 ms against the path below, and it never matches
+SLOW_PATH = "a" * 1024
+
+
+def test_match_paths_returns_owners_for_paths_that_are_not_ignored() -> None:
+    rules = parse_codeowners("* @ada\n/src/ @grace\n")
+    assert match_paths(["src/a.py", "uv.lock", "README.md"], ["*.lock"], rules, cpu_seconds=5) == {
+        "src/a.py": ("@grace",),
+        "README.md": ("@ada",),
+    }
+
+
+def test_match_paths_gives_up_when_matching_costs_too_much() -> None:
+    # 200 slow rules x 20 paths is about 100 seconds of CPU. The limit is on real work, so the
+    # call must stop near the limit however cheap each pattern looked when it was counted.
+    rules = parse_codeowners("\n".join(f"{SLOW_PATTERN} @grace" for _ in range(200)))
+    started = time.perf_counter()
+    with pytest.raises(TimeoutError):
+        match_paths([f"{SLOW_PATH}{i}" for i in range(20)], [], rules, cpu_seconds=0.2)
+    assert time.perf_counter() - started < 2
+
+
+async def test_suggest_reports_matching_that_takes_too_long(
+    client: httpx.AsyncClient, bound: Team, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(handlers, "MATCH_CPU_SECONDS", 0.05)
+    r = await client.post(
+        SUGGEST,
+        json=_body(
+            paths=[f"{SLOW_PATH[:1000]}{i}" for i in range(20)],
+            codeowners="\n".join(f"{SLOW_PATTERN} @grace-gh" for _ in range(50)),
+        ),
+        headers=auth(bound["ada"]["agent"]),
+    )
+    assert r.status_code == 400
+    assert r.json()["detail"] == (
+        "matching these patterns took too long; send fewer paths, or check the CODEOWNERS and"
+        " policy files for very long wildcard patterns"
+    )
+    assert await _events(client, bound["ada"]["human"], "suggestion.made") == []

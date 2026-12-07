@@ -7,18 +7,25 @@ A score ranks candidates against each other. It is not a probability.
 from __future__ import annotations
 
 import re
+import time
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from relayagents.core.codeowners import OwnerRule, matches
 from relayagents.core.models import UserRow
 
-# Most pattern matches one `suggest` call may ask for: (CODEOWNERS rules + ignore patterns) x
-# changed files. Measured at about 5 microseconds a match in the worst case, so about a second.
-# Real repositories sit far below it; the bound is there for a file written to be slow.
+# Two limits on the pattern matching one `suggest` call may cause. The CODEOWNERS and policy text
+# come from a repository, and a file can be written to be slow.
+#
+# MATCH_BUDGET is a count, (CODEOWNERS rules + ignore patterns) x changed files, checked before
+# any work so the caller can be told how many paths to send. It is not enough by itself: a match
+# usually costs microseconds, but one long wildcard pattern against one long path costs about
+# 25 ms. So MATCH_CPU_SECONDS bounds the work itself, as CPU time of the matching thread.
 MATCH_BUDGET = 250_000
+MATCH_CPU_SECONDS = 2.0
 
 # GitHub's private commit address: "12345+login@users.noreply.github.com", or without the id.
 _NOREPLY = re.compile(r"^(?:\d+\+)?([a-z0-9-]+)@users\.noreply\.github\.com$")
@@ -29,6 +36,37 @@ class Scored:
     user: str
     score: float
     reasons: tuple[str, ...]
+
+
+def match_paths(
+    paths: Sequence[str],
+    ignore: Sequence[str],
+    rules: Sequence[OwnerRule],
+    *,
+    cpu_seconds: float,
+) -> dict[str, tuple[str, ...]]:
+    """Owners, as written in CODEOWNERS, for every path the ignore patterns do not cover.
+
+    The last rule that matches a path gives its owners. Raises ``TimeoutError`` once matching has
+    used ``cpu_seconds`` of this thread's CPU time; the check runs between matches, so the overrun
+    is at most one match. CPU time, not wall-clock time, so a busy server does not fail a normal
+    request.
+    """
+    deadline = time.thread_time() + cpu_seconds
+
+    def covered(pattern: str, path: str) -> bool:
+        if time.thread_time() > deadline:
+            raise TimeoutError("pattern matching used more CPU time than allowed")
+        return matches(pattern, path)
+
+    owners: dict[str, tuple[str, ...]] = {}
+    for path in paths:
+        if any(covered(pattern, path) for pattern in ignore):
+            continue
+        owners[path] = next(
+            (rule.owners for rule in reversed(rules) if covered(rule.pattern, path)), ()
+        )
+    return owners
 
 
 async def resolve_identities(

@@ -6,7 +6,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import re
-from collections.abc import Sequence
 from datetime import UTC, datetime
 
 import structlog
@@ -15,7 +14,7 @@ from sqlalchemy import select
 from relayagents.api.a2a_broker import broker
 from relayagents.api.a2a_broker.types import Message
 from relayagents.core import approvals
-from relayagents.core.codeowners import OwnerRule, owners_for, parse_codeowners
+from relayagents.core.codeowners import parse_codeowners
 from relayagents.core.events import (
     EVENT_TYPES,
     ActionItemClosed,
@@ -38,9 +37,15 @@ from relayagents.core.projections import apply as project
 from relayagents.core.projections import list_decisions, list_items, suggestion_stats
 from relayagents.core.protocols import MemoryHit
 from relayagents.core.redact import redact
-from relayagents.core.repo_policy import is_ignored, parse_policy
+from relayagents.core.repo_policy import parse_policy
 from relayagents.core.store import EventStore, parse_since
-from relayagents.core.suggestions import MATCH_BUDGET, resolve_identities, score_reviewers
+from relayagents.core.suggestions import (
+    MATCH_BUDGET,
+    MATCH_CPU_SECONDS,
+    match_paths,
+    resolve_identities,
+    score_reviewers,
+)
 from relayagents.tools.context import ToolContext
 from relayagents.tools.schemas import (
     ActionItem,
@@ -420,13 +425,6 @@ async def post(ctx: ToolContext, inp: PostInput) -> PostOutput:
 # ---- suggest --------------------------------------------------------------------------------
 
 
-def _match_paths(
-    paths: Sequence[str], ignore: Sequence[str], rules: Sequence[OwnerRule]
-) -> dict[str, tuple[str, ...]]:
-    """Owners, as written in CODEOWNERS, for every path the policy does not ignore."""
-    return {p: owners_for(rules, p) for p in paths if not is_ignored(ignore, p)}
-
-
 async def suggest(ctx: ToolContext, inp: SuggestInput) -> SuggestOutput:
     """Rank who should review a change. Deterministic, no model, and nothing is sent to anyone."""
     try:
@@ -454,8 +452,17 @@ async def suggest(ctx: ToolContext, inp: SuggestInput) -> SuggestOutput:
             f" patterns x {len(inp.paths)} changed files; send at most"
             f" {MATCH_BUDGET // per_path} paths"
         )
-    # Pattern matching is plain CPU work, so it runs off the event loop.
-    owners = await asyncio.to_thread(_match_paths, inp.paths, review.ignore, rules)
+    # Pattern matching is plain CPU work, so it runs off the event loop, and it stops itself
+    # when a file written to be slow would otherwise keep a thread busy.
+    try:
+        owners = await asyncio.to_thread(
+            match_paths, inp.paths, review.ignore, rules, cpu_seconds=MATCH_CPU_SECONDS
+        )
+    except TimeoutError as exc:
+        raise ToolError(
+            "matching these patterns took too long; send fewer paths, or check the CODEOWNERS"
+            " and policy files for very long wildcard patterns"
+        ) from exc
 
     scored_paths = list(owners)
     candidates: list[SuggestionCandidate] = []
