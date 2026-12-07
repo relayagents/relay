@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from typing import Any
+
+import httpx
 import pytest
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,6 +22,8 @@ from relayagents.core.models import SuggestionRow, UserRow
 from relayagents.core.store import EventStore
 from relayagents.core.suggestions import resolve_identities, score_reviewers
 from relayagents.tools.context import Services
+from relayagents.tools.rest import TOOLS_PREFIX
+from tests.conftest import auth
 
 # ---- projections ----------------------------------------------------------------------------
 
@@ -293,3 +298,360 @@ async def test_resolve_identities_with_nobody_bound(
 ) -> None:
     async with services.db.session() as session:
         assert await resolve_identities(session, ["@grace-gh", ""]) == ({}, ["@grace-gh"])
+
+
+# ---- the tools ------------------------------------------------------------------------------
+
+CODEOWNERS = "*  @ada-gh\n/src/api/  @grace-gh @relayagents/core\n"
+SUGGEST = f"{TOOLS_PREFIX}/suggest"
+RESOLVE = f"{TOOLS_PREFIX}/resolve_suggestion"
+Team = dict[str, dict[str, str]]
+
+
+async def _bind(
+    services: Services, user_id: str, *, github_login: str | None = None, email: str | None = None
+) -> None:
+    async with services.db.session() as session:
+        user = await session.get(UserRow, user_id)
+        assert user is not None
+        if github_login:
+            user.github_login = github_login
+        if email:
+            user.email = email
+        await session.commit()
+
+
+@pytest.fixture
+async def bound(services: Services, team: Team) -> Team:
+    """grace is known by her GitHub login, linus only by his commit email."""
+    await _bind(services, "grace", github_login="grace-gh")
+    await _bind(services, "linus", email="linus@example.com")
+    return team
+
+
+def _body(**overrides: Any) -> dict[str, Any]:
+    body: dict[str, Any] = {
+        "repo": "relayagents/relay",
+        "pr": 7,
+        "paths": ["src/api/auth.py"],
+        "codeowners": CODEOWNERS,
+    }
+    body.update(overrides)
+    return body
+
+
+async def _events(client: httpx.AsyncClient, token: str, etype: str) -> list[dict[str, Any]]:
+    r = await client.get("/v1/events", params={"type": [etype]}, headers=auth(token))
+    assert r.status_code == 200, r.text
+    return list(r.json())
+
+
+async def _suggest_ok(client: httpx.AsyncClient, token: str, **overrides: Any) -> dict[str, Any]:
+    r = await client.post(SUGGEST, json=_body(**overrides), headers=auth(token))
+    assert r.status_code == 200, r.text
+    return dict(r.json())
+
+
+async def test_suggest_ranks_and_records(client: httpx.AsyncClient, bound: Team) -> None:
+    out = await _suggest_ok(
+        client,
+        bound["ada"]["agent"],
+        paths=["src/api/auth.py", "uv.lock"],
+        policy='[review]\nignore = ["*.lock"]\n',
+        authors={"linus@example.com": 3, "stranger@example.com": 1},
+        summary="Tighten token checks",
+    )
+    assert out["needs_review"] == {"value": True, "reason": "changed files outside the ignore list"}
+    assert [(c["user"], c["github_login"], c["score"]) for c in out["candidates"]] == [
+        ("grace", "grace-gh", 1.0),
+        ("linus", None, 0.75),
+    ]
+    assert out["candidates"][0]["reasons"] == ["code owner of 1 of 1 changed files"]
+    assert out["candidates"][1]["reasons"] == ["wrote 3 of the last 4 commits to these files"]
+    # "@ada-gh" owns no file that was scored here, so it is not reported.
+    assert out["unmapped"] == ["@relayagents/core", "stranger@example.com"]
+    assert out["request_via"] == "github"
+
+    (made,) = await _events(client, bound["ada"]["human"], "suggestion.made")
+    assert made["thread_id"] == made["payload"]["suggestion_id"] == out["suggestion_id"]
+    assert made["actor"] == {"kind": "agent", "id": bound["ada"]["agent_id"]}
+    assert made["payload"]["paths"] == ["src/api/auth.py", "uv.lock"]
+    assert made["payload"]["summary"] == "Tighten token checks"
+    assert [c["user"] for c in made["payload"]["candidates"]] == ["grace", "linus"]
+    assert made["payload"]["unmapped"] == out["unmapped"]
+
+
+async def test_suggest_policy_off_writes_nothing(client: httpx.AsyncClient, bound: Team) -> None:
+    out = await _suggest_ok(
+        client, bound["ada"]["agent"], policy='[review]\nmode = "off"\nrequest_via = "chat"\n'
+    )
+    assert out == {
+        "suggestion_id": None,
+        "needs_review": {
+            "value": False,
+            "reason": "review suggestions are off for this repository",
+        },
+        "candidates": [],
+        "unmapped": [],
+        "request_via": "chat",
+    }
+    assert await _events(client, bound["ada"]["human"], "suggestion.made") == []
+
+
+async def test_suggest_all_paths_ignored(client: httpx.AsyncClient, bound: Team) -> None:
+    out = await _suggest_ok(
+        client,
+        bound["ada"]["agent"],
+        paths=["uv.lock"],
+        policy='[review]\nignore = ["*.lock"]\n',
+    )
+    assert out["needs_review"] == {
+        "value": False,
+        "reason": "every changed file is on the ignore list",
+    }
+    assert out["candidates"] == [] and out["suggestion_id"]
+
+
+async def test_suggest_requester_is_only_owner_and_author(
+    client: httpx.AsyncClient, bound: Team, services: Services
+) -> None:
+    await _bind(services, "ada", github_login="ada-gh", email="ada@example.com")
+    out = await _suggest_ok(
+        client,
+        bound["ada"]["agent"],
+        codeowners="* @ada-gh\n",
+        authors={"ada@example.com": 4},
+    )
+    assert out["needs_review"]["value"] is True
+    assert out["candidates"] == [] and out["unmapped"] == [] and out["suggestion_id"]
+
+
+async def test_suggest_merges_one_person_under_several_identities(
+    client: httpx.AsyncClient, bound: Team, services: Services
+) -> None:
+    await _bind(services, "linus", github_login="linus-gh")
+    out = await _suggest_ok(
+        client,
+        bound["ada"]["agent"],
+        codeowners=None,
+        authors={"linus@example.com": 2, "99+linus-gh@users.noreply.github.com": 2},
+    )
+    assert [(c["user"], c["score"], c["reasons"]) for c in out["candidates"]] == [
+        ("linus", 1.0, ["wrote 4 of the last 4 commits to these files"])
+    ]
+
+
+async def test_suggest_limit_keeps_the_best(client: httpx.AsyncClient, bound: Team) -> None:
+    out = await _suggest_ok(
+        client, bound["ada"]["agent"], authors={"linus@example.com": 1}, limit=1
+    )
+    assert [c["user"] for c in out["candidates"]] == ["grace"]
+    (made,) = await _events(client, bound["ada"]["human"], "suggestion.made")
+    assert [c["user"] for c in made["payload"]["candidates"]] == ["grace"]
+
+
+async def test_suggest_bad_policy_is_a_clean_error(client: httpx.AsyncClient, bound: Team) -> None:
+    r = await client.post(
+        SUGGEST, json=_body(policy="not toml ["), headers=auth(bound["ada"]["agent"])
+    )
+    assert r.status_code == 400
+    assert "invalid .relay/policy.toml" in r.json()["detail"]
+    assert await _events(client, bound["ada"]["human"], "suggestion.made") == []
+
+
+async def test_suggest_needs_at_least_one_path(client: httpx.AsyncClient, bound: Team) -> None:
+    r = await client.post(SUGGEST, json=_body(paths=[]), headers=auth(bound["ada"]["agent"]))
+    assert r.status_code == 422
+
+
+async def test_resolve_then_ranking_changes(client: httpx.AsyncClient, bound: Team) -> None:
+    agent = bound["ada"]["agent"]
+    for _ in range(5):
+        sid = (await _suggest_ok(client, agent))["suggestion_id"]
+        r = await client.post(
+            RESOLVE,
+            json={"suggestion_id": sid, "outcome": "declined", "reason": "wrong_person"},
+            headers=auth(agent),
+        )
+        assert r.status_code == 200, r.text
+        assert r.json()["status"] == "declined"
+    out = await _suggest_ok(client, agent)
+    assert [(c["user"], c["score"], c["reasons"]) for c in out["candidates"]] == [
+        (
+            "grace",
+            0.5,
+            ["code owner of 1 of 1 changed files", "earlier suggestions accepted 0 of 5 times"],
+        )
+    ]
+
+
+async def test_accept_defaults_to_the_top_candidate(client: httpx.AsyncClient, bound: Team) -> None:
+    agent = bound["ada"]["agent"]
+    sid = (await _suggest_ok(client, agent))["suggestion_id"]
+    # The human's own token resolves it too: the suggestion belongs to the person, not the agent.
+    r = await client.post(
+        RESOLVE,
+        json={"suggestion_id": sid, "outcome": "accepted"},
+        headers=auth(bound["ada"]["human"]),
+    )
+    assert r.status_code == 200, r.text
+    (resolved,) = await _events(client, bound["ada"]["human"], "suggestion.resolved")
+    assert resolved["id"] == r.json()["event_id"]
+    assert resolved["thread_id"] == sid
+    assert resolved["payload"]["chosen"] == "grace"
+
+
+@pytest.mark.parametrize(
+    ("who", "body", "message"),
+    [
+        ("grace", {"outcome": "accepted"}, "only the person who asked"),
+        ("ada", {"outcome": "changed"}, "outcome 'changed' needs chosen"),
+        ("ada", {"outcome": "declined"}, "outcome 'declined' needs reason"),
+        ("ada", {"outcome": "changed", "chosen": "nobody"}, "unknown user: nobody"),
+        ("ada", {"outcome": "accepted", "chosen": "@Nobody"}, "unknown user: nobody"),
+    ],
+)
+async def test_resolve_rejections(
+    client: httpx.AsyncClient, bound: Team, who: str, body: dict[str, str], message: str
+) -> None:
+    sid = (await _suggest_ok(client, bound["ada"]["agent"]))["suggestion_id"]
+    r = await client.post(
+        RESOLVE, json={"suggestion_id": sid, **body}, headers=auth(bound[who]["agent"])
+    )
+    assert r.status_code == 400
+    assert message in r.json()["detail"]
+    assert await _events(client, bound["ada"]["human"], "suggestion.resolved") == []
+
+
+async def test_resolve_unknown_suggestion(client: httpx.AsyncClient, bound: Team) -> None:
+    r = await client.post(
+        RESOLVE,
+        json={"suggestion_id": "sug_missing", "outcome": "accepted"},
+        headers=auth(bound["ada"]["agent"]),
+    )
+    assert r.status_code == 400
+    assert "no such suggestion: sug_missing" in r.json()["detail"]
+
+
+async def test_accept_with_no_candidates_is_refused(client: httpx.AsyncClient, bound: Team) -> None:
+    out = await _suggest_ok(client, bound["ada"]["agent"], codeowners=None)
+    assert out["candidates"] == []
+    r = await client.post(
+        RESOLVE,
+        json={"suggestion_id": out["suggestion_id"], "outcome": "accepted"},
+        headers=auth(bound["ada"]["agent"]),
+    )
+    assert r.status_code == 400
+    assert "nothing to accept" in r.json()["detail"]
+
+
+async def test_resolve_twice_is_rejected_and_counts_once(
+    client: httpx.AsyncClient, bound: Team, services: Services
+) -> None:
+    agent = bound["ada"]["agent"]
+    sid = (await _suggest_ok(client, agent))["suggestion_id"]
+    body = {"suggestion_id": sid, "outcome": "accepted"}
+    first = await client.post(RESOLVE, json=body, headers=auth(agent))
+    second = await client.post(RESOLVE, json=body, headers=auth(agent))
+    assert first.status_code == 200, first.text
+    assert second.status_code == 400
+    assert f"suggestion {sid} is already resolved" in second.json()["detail"]
+    assert len(await _events(client, bound["ada"]["human"], "suggestion.resolved")) == 1
+    async with services.db.session() as session:
+        assert await projections.suggestion_stats(session, "review") == {"grace": (1, 0)}
+
+
+async def test_picking_someone_else_counts_for_them_and_against_the_top(
+    client: httpx.AsyncClient, bound: Team, services: Services
+) -> None:
+    agent = bound["ada"]["agent"]
+    sid = (await _suggest_ok(client, agent))["suggestion_id"]
+    r = await client.post(
+        RESOLVE,
+        json={"suggestion_id": sid, "outcome": "changed", "chosen": "@linus"},
+        headers=auth(agent),
+    )
+    assert r.status_code == 200, r.text
+    async with services.db.session() as session:
+        assert await projections.suggestion_stats(session, "review") == {
+            "grace": (0, 1),
+            "linus": (1, 0),
+        }
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"paths": ["a" * 1025]},
+        {"paths": [""]},
+        {"authors": {"x" * 321 + "@example.com": 1}},
+        {"authors": {"grace@example.com": -1}},
+        {"authors": {f"u{i}@example.com": 1 for i in range(501)}},
+        {"repo": "not a repo"},
+    ],
+)
+async def test_suggest_refuses_oversized_or_malformed_input(
+    client: httpx.AsyncClient, bound: Team, overrides: dict[str, Any]
+) -> None:
+    r = await client.post(SUGGEST, json=_body(**overrides), headers=auth(bound["ada"]["agent"]))
+    assert r.status_code == 422, r.text
+
+
+async def test_suggest_refuses_more_matching_than_the_budget(
+    client: httpx.AsyncClient, bound: Team
+) -> None:
+    # 2000 rules x 200 files is 400000 pattern matches; the budget is 250000.
+    r = await client.post(
+        SUGGEST,
+        json=_body(
+            paths=[f"src/f{i}.py" for i in range(200)],
+            codeowners="\n".join(f"/other{i}/ @grace-gh" for i in range(2000)),
+        ),
+        headers=auth(bound["ada"]["agent"]),
+    )
+    assert r.status_code == 400
+    assert r.json()["detail"] == (
+        "too much to match: 2000 CODEOWNERS rules and 0 ignore patterns x 200 changed files;"
+        " send at most 125 paths"
+    )
+    assert await _events(client, bound["ada"]["human"], "suggestion.made") == []
+
+
+async def test_suggest_counts_a_repeated_path_once(client: httpx.AsyncClient, bound: Team) -> None:
+    out = await _suggest_ok(
+        client, bound["ada"]["agent"], paths=["src/api/auth.py", "./src/api/auth.py", "README.md"]
+    )
+    assert out["candidates"][0]["reasons"] == ["code owner of 1 of 2 changed files"]
+
+
+async def test_accepting_someone_other_than_the_top_is_recorded_as_changed(
+    client: httpx.AsyncClient, bound: Team, services: Services
+) -> None:
+    agent = bound["ada"]["agent"]
+    sid = (await _suggest_ok(client, agent))["suggestion_id"]
+    r = await client.post(
+        RESOLVE,
+        json={"suggestion_id": sid, "outcome": "accepted", "chosen": "linus"},
+        headers=auth(agent),
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "changed"
+    async with services.db.session() as session:
+        assert await projections.suggestion_stats(session, "review") == {
+            "grace": (0, 1),
+            "linus": (1, 0),
+        }
+
+
+async def test_the_person_who_asked_cannot_be_the_reviewer(
+    client: httpx.AsyncClient, bound: Team
+) -> None:
+    agent = bound["ada"]["agent"]
+    sid = (await _suggest_ok(client, agent))["suggestion_id"]
+    r = await client.post(
+        RESOLVE,
+        json={"suggestion_id": sid, "outcome": "changed", "chosen": "me"},
+        headers=auth(agent),
+    )
+    assert r.status_code == 400
+    assert "cannot review their own change" in r.json()["detail"]

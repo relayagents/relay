@@ -134,6 +134,8 @@ The same nine operations exist as MCP tools, `relay` subcommands, and `POST /v1/
 | `request_approval <action>` | open an approval; blocks until the human resolves it in Slack |
 | `decisions --topic` | decisions with dates and superseded-by links |
 | `post <text>` | post to Slack via Relay's app with "posted by X's agent" attribution |
+| `suggest <repo> --paths ...` | who should review a pull request: ranked teammates with reasons, from CODEOWNERS and recent authors; nothing is sent ([suggestions](docs/suggestions.md)) |
+| `resolve_suggestion <id> <outcome>` | record what the human did with a suggestion (accepted, changed, declined), which tunes later rankings |
 
 ## Principles
 

@@ -16,6 +16,7 @@ DEFAULT_POLICY: dict[str, Policy] = {
     "relay.report": "auto",
     "relay.ask": "auto",
     "relay.recall": "auto",
+    "relay.suggest": "auto",  # ranks people and records the outcome; sends nothing
     # Chat
     "slack.dm.owner": "auto",  # an agent DMing its own human
     "slack.post.as_agent": "auto",  # attributed "posted by X's agent"

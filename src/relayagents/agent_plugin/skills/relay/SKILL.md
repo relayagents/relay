@@ -52,6 +52,8 @@ own initiative.
 | `ask` | put a question to a teammate's agent; the teammate is told in Slack |
 | `request_approval` | get your human's approval in Slack for an external write (below) |
 | `post` | post to the team channel as "<human>'s agent", only when your human asks |
+| `suggest` | ask who should review a pull request you opened (below) |
+| `resolve_suggestion` | record what your human did with a suggestion |
 
 ## Report finished work
 

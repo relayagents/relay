@@ -53,6 +53,14 @@ def _render_decisions(out: BaseModel) -> str:
     )
 
 
+def _render_suggestion(out: BaseModel) -> str:
+    candidates = out.candidates  # type: ignore[attr-defined]
+    if not candidates:
+        return out.needs_review.reason  # type: ignore[attr-defined,no-any-return]
+    lines = [f"{c.score:.3f}  {c.user}  {'; '.join(c.reasons)}" for c in candidates]
+    return "\n".join([*lines, f"suggestion {out.suggestion_id}"])  # type: ignore[attr-defined]
+
+
 TOOLS: tuple[ToolSpec, ...] = (
     ToolSpec(
         name="recall",
@@ -151,6 +159,28 @@ TOOLS: tuple[ToolSpec, ...] = (
         action_type="slack.post.as_agent",
         positional=("text",),
         render=lambda o: f"posted {o.channel}/{o.ts} ({o.event_id})",  # type: ignore[attr-defined]
+    ),
+    ToolSpec(
+        name="suggest",
+        description="Ask who should hear about a change. kind=review ranks possible reviewers for a pull request, with reasons. Nothing is sent to anyone.",
+        input_model=schemas.SuggestInput,
+        output_model=schemas.SuggestOutput,
+        handler=handlers.suggest,
+        read_only=False,
+        action_type="relay.suggest",
+        positional=("repo",),
+        render=_render_suggestion,
+    ),
+    ToolSpec(
+        name="resolve_suggestion",
+        description="Record what your human did with a suggestion: accepted, changed (picked someone else), or declined.",
+        input_model=schemas.ResolveSuggestionInput,
+        output_model=schemas.ResolveSuggestionOutput,
+        handler=handlers.resolve_suggestion,
+        read_only=False,
+        action_type="relay.suggest",
+        positional=("suggestion_id", "outcome"),
+        render=lambda o: f"{o.status} ({o.event_id})",  # type: ignore[attr-defined]
     ),
 )
 

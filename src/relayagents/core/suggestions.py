@@ -15,6 +15,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from relayagents.core.models import UserRow
 
+# Most pattern matches one `suggest` call may ask for: (CODEOWNERS rules + ignore patterns) x
+# changed files. Measured at about 5 microseconds a match in the worst case, so about a second.
+# Real repositories sit far below it; the bound is there for a file written to be slow.
+MATCH_BUDGET = 250_000
+
 # GitHub's private commit address: "12345+login@users.noreply.github.com", or without the id.
 _NOREPLY = re.compile(r"^(?:\d+\+)?([a-z0-9-]+)@users\.noreply\.github\.com$")
 
