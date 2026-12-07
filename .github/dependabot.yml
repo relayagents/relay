@@ -1,5 +1,6 @@
 # Weekly dependency updates. Dependabot opens PRs; CI (tests, lint, types, migrations, image
 # builds) decides whether they are safe; a maintainer merges. See CONTRIBUTING.md.
+# No PR here is labeled outerloop:no-review: dependency changes are not trivial changes.
 version: 2
 updates:
   - package-ecosystem: "uv"
@@ -20,7 +21,7 @@ updates:
         update-types: ["minor", "patch"]
     commit-message:
       prefix: "chore(deps)"
-    labels: ["dependencies", "outerloop:no-review"]
+    labels: ["dependencies"]
 
   - package-ecosystem: "github-actions"
     directory: "/"
@@ -40,5 +41,4 @@ updates:
         patterns: ["*"]
     commit-message:
       prefix: "ci(deps)"
-    # No outerloop:no-review here: a change to what CI runs is not a trivial change.
     labels: ["dependencies"]
