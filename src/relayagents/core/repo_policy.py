@@ -19,13 +19,15 @@ from __future__ import annotations
 
 import tomllib
 from collections.abc import Sequence
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
-from relayagents.core.codeowners import matches
+from relayagents.core.codeowners import MAX_PATTERN_CHARS, matches
 
-_Patterns = list[str]
+# The file comes from a repository, so its size and the size of each pattern are bounded.
+MAX_POLICY_CHARS = 20_000
+_Patterns = list[Annotated[str, StringConstraints(min_length=1, max_length=MAX_PATTERN_CHARS)]]
 
 
 class ReviewPolicy(BaseModel):
@@ -59,6 +61,8 @@ def parse_policy(text: str | None) -> RepoPolicy:
     """
     if text is None or not text.strip():
         return RepoPolicy()
+    if len(text) > MAX_POLICY_CHARS:
+        raise ValueError(f"the policy file is larger than {MAX_POLICY_CHARS} characters")
     try:
         return RepoPolicy.model_validate(tomllib.loads(text))
     except tomllib.TOMLDecodeError as exc:

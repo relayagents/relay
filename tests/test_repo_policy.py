@@ -55,3 +55,14 @@ def test_bad_policy_raises_value_error(text: str) -> None:
 
 def test_nothing_is_ignored_without_patterns() -> None:
     assert not is_ignored([], "uv.lock")
+
+
+def test_oversized_policy_is_refused() -> None:
+    # The text comes from a repository file; keep it, and every pattern in it, to a sane size.
+    with pytest.raises(ValueError, match="larger than 20000 characters"):
+        parse_policy("# " + "x" * 20_000)
+    with pytest.raises(ValueError, match=r"review\.ignore"):
+        parse_policy(f'[review]\nignore = ["{"a" * 513}"]\n')
+    with pytest.raises(ValueError, match=r"review\.ignore"):
+        parse_policy('[review]\nignore = [""]\n')
+    assert parse_policy(f'[review]\nignore = ["{"a" * 512}"]\n').review.ignore == ["a" * 512]

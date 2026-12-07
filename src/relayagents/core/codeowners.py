@@ -21,6 +21,10 @@ from functools import lru_cache
 _TOKEN = re.compile(r"(?:\\.|[^\s\\])+")  # linear: the two alternatives cannot overlap
 _ESCAPE = re.compile(r"\\(.)")
 
+# No real path pattern is this long. Longer ones are dropped so that one line cannot be made
+# arbitrarily expensive to match.
+MAX_PATTERN_CHARS = 512
+
 
 @dataclass(frozen=True)
 class OwnerRule:
@@ -117,6 +121,8 @@ def parse_codeowners(text: str) -> list[OwnerRule]:
         pattern = _ESCAPE.sub(r"\1", tokens[0])
         if pattern.startswith("!"):
             continue  # negation is not part of the CODEOWNERS dialect
+        if len(pattern) > MAX_PATTERN_CHARS:
+            continue
         rules.append(OwnerRule(pattern=pattern, owners=tuple(tokens[1:])))
     return rules
 

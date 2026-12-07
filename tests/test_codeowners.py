@@ -83,3 +83,8 @@ def test_crafted_patterns_cannot_stall_the_matcher() -> None:
     assert matches(deep, "/".join(["a"] * 40) + "/b.py") is False
     assert matches(stars, "a" * 60 + ".py") is False
     assert time.perf_counter() - started < 0.5
+
+
+def test_overlong_patterns_are_skipped() -> None:
+    rules = parse_codeowners(f"* @ada\n/{'a' * 512} @grace\n/{'b' * 511} @linus\n")
+    assert [r.pattern for r in rules] == ["*", "/" + "b" * 511]
