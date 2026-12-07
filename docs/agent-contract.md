@@ -22,7 +22,7 @@ Point your MCP client at `<RELAY_URL>/mcp` with `Authorization: Bearer <agent to
 
 ## 3. Report on completion
 
-When you finish a task or a piece of work, call `report` with `item_id` (and `close_item=true` when the item is done). This is how standups, digests, and item closure work. An agent that does not `report` is invisible to the team.
+When you finish a task or a piece of work, call `report` with `item_id` (and `close_item=true` when the item is done; only the assignee's own agent or human may close an assigned item). This is how standups, digests, and item closure work. An agent that does not `report` is invisible to the team.
 
 ## Coding agents on a laptop: one project at a time
 

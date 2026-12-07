@@ -439,3 +439,64 @@ async def test_minted_tokens_never_exceed_the_minting_tokens_scopes(  # type: ig
     assert r.status_code == 200, r.text
     token = (await client.get(f"/v1/auth/device/{d['device_code']}")).json()["token"]
     assert await scopes_of(auth(token)) == ["events:read"]
+
+
+async def _create_item(
+    client: httpx.AsyncClient, tok: str, item_id: str, assignee: str | None
+) -> None:
+    payload = {"type": "action_item.created", "item_id": item_id, "title": "Ship the cache"}
+    if assignee is not None:
+        payload["assignee"] = assignee
+    r = await client.post("/v1/events", json={"payload": payload}, headers=auth(tok))
+    assert r.status_code == 201, r.text
+
+
+async def _non_audit_events(services) -> int:  # type: ignore[no-untyped-def]
+    from sqlalchemy import func, select
+
+    from relayagents.core.models import EventRow
+
+    async with services.db.session() as session:
+        # tool.called / tool.result audit the refused call, as they should; count the rest.
+        q = select(func.count()).select_from(EventRow).where(~EventRow.type.like("tool.%"))
+        return int(await session.scalar(q) or 0)
+
+
+async def test_cannot_close_a_teammates_item(client: httpx.AsyncClient, services, team) -> None:  # type: ignore[no-untyped-def]
+    # #32: report --close-item closed any item, as long as it existed.
+    await _create_item(client, team["ada"]["human"], "item_g", "grace")
+    before = await _non_audit_events(services)
+    for tok in (team["linus"]["agent"], team["linus"]["human"]):
+        r = await client.post(
+            f"{TOOLS_PREFIX}/report",
+            json={"text": "done", "item_id": "item_g", "close_item": True},
+            headers=auth(tok),
+        )
+        assert r.status_code == 400 and "assigned to grace" in r.json()["detail"], r.text
+    assert await _non_audit_events(services) == before  # neither the report nor a closure
+    r = await client.post(f"{TOOLS_PREFIX}/items", json={}, headers=auth(team["ada"]["human"]))
+    assert "item_g" in {i["id"] for i in r.json()["items"]}  # still open
+    # reporting progress on someone else's item, without closing it, stays allowed
+    r = await client.post(
+        f"{TOOLS_PREFIX}/report",
+        json={"text": "paired with grace on it", "item_id": "item_g"},
+        headers=auth(team["linus"]["agent"]),
+    )
+    assert r.status_code == 200 and r.json()["closed_item_id"] is None
+    # the assignee's human (not only their agent) may close it
+    r = await client.post(
+        f"{TOOLS_PREFIX}/report",
+        json={"text": "shipped", "item_id": "item_g", "close_item": True},
+        headers=auth(team["grace"]["human"]),
+    )
+    assert r.status_code == 200 and r.json()["closed_item_id"] == "item_g"
+
+
+async def test_an_unassigned_item_can_be_closed_by_anyone(client: httpx.AsyncClient, team) -> None:  # type: ignore[no-untyped-def]
+    await _create_item(client, team["ada"]["human"], "item_u", None)
+    r = await client.post(
+        f"{TOOLS_PREFIX}/report",
+        json={"text": "took care of it", "item_id": "item_u", "close_item": True},
+        headers=auth(team["linus"]["agent"]),
+    )
+    assert r.status_code == 200 and r.json()["closed_item_id"] == "item_u"
