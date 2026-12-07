@@ -40,21 +40,25 @@ class BrokerError(Exception):
     pass
 
 
-# The events that make a thread a conversation between people and their agents.
-_CONVERSATION_TYPES = ("agent.message", "question.opened", "question.answered")
-
-
 async def thread_participants(session: AsyncSession, thread_id: str) -> set[str]:
     """The users taking part in a conversation thread: empty if ``thread_id`` is not one.
 
     A user takes part if they or one of their agents said something in it, or if it was
     addressed to them. System actors (the PM) open conversations but are nobody's user.
+
+    Only events Relay itself wrote for a conversation count: ``agent.message`` (the broker's
+    alone; callers cannot publish it) and ``question.opened`` from ``ask`` (source ``a2a``).
+    A ``question.opened`` published on ``POST /v1/events`` (source ``api``) would otherwise let
+    anyone make themselves, or anyone they name, a participant; one from extraction (source
+    ``meeting``) would turn a meeting into a conversation.
     """
     found = await EventStore(session).query(
-        thread_id=thread_id, types=_CONVERSATION_TYPES, limit=100_000
+        thread_id=thread_id, types=["agent.message", "question.opened"], limit=100_000
     )
     users: set[str] = set()
     for ev in found:
+        if ev.source != "a2a":
+            continue
         if ev.actor.kind != "system":
             users.add(ev.actor.user_id)
         p = ev.payload
