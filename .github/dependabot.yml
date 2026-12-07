@@ -1,6 +1,7 @@
 # Weekly dependency updates. Dependabot opens PRs; CI (tests, lint, types, migrations, image
 # builds) decides whether they are safe; a maintainer merges. See CONTRIBUTING.md.
-# No PR here is labeled outerloop:no-review: dependency changes are not trivial changes.
+# review.yml skips Dependabot's PRs like fork PRs, so the advisory reviewer never reads upstream
+# text with its key in reach; the maintainer review is the gate.
 version: 2
 updates:
   - package-ecosystem: "uv"
