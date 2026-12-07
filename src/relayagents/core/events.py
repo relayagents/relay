@@ -289,6 +289,44 @@ class AgentRegistered(Payload):
     push_url: str | None = None
 
 
+class SuggestionCandidate(BaseModel):
+    """One ranked person in a suggestion. ``score`` ranks candidates; it is not a probability."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    user: str = Field(description="Relay user id.")
+    score: float = Field(ge=0)
+    reasons: list[str] = Field(default_factory=list)
+
+
+class SuggestionMade(Payload):
+    """Relay told an agent who should hear about a change (ADR-0014). Nothing was sent to anyone."""
+
+    type: Literal["suggestion.made"] = "suggestion.made"
+    suggestion_id: str
+    kind: Literal["review"] = "review"
+    repo: str = Field(description="Repository as owner/name.")
+    pr: int | None = None
+    paths: list[str] = Field(default_factory=list)
+    summary: str | None = None
+    needs_review: bool
+    needs_review_reason: str
+    candidates: list[SuggestionCandidate] = Field(default_factory=list)
+    unmapped: list[str] = Field(
+        default_factory=list, description="Owners and authors that match no Relay user."
+    )
+
+
+class SuggestionResolved(Payload):
+    """What the person did with a suggestion. Feeds the acceptance counts used in ranking."""
+
+    type: Literal["suggestion.resolved"] = "suggestion.resolved"
+    suggestion_id: str
+    outcome: Literal["accepted", "changed", "declined"]
+    chosen: str | None = Field(default=None, description="Relay user id of the person picked.")
+    reason: Literal["wrong_person", "no_review_needed", "later", "other"] | None = None
+
+
 AnyPayload = Annotated[
     MeetingStarted
     | TranscriptSegment
@@ -309,7 +347,9 @@ AnyPayload = Annotated[
     | TokenIssued
     | TokenRevoked
     | UserUpdated
-    | AgentRegistered,
+    | AgentRegistered
+    | SuggestionMade
+    | SuggestionResolved,
     Field(discriminator="type"),
 ]
 
@@ -421,6 +461,9 @@ __all__ = [
     "ReportPosted",
     "Source",
     "StandupPosted",
+    "SuggestionCandidate",
+    "SuggestionMade",
+    "SuggestionResolved",
     "TokenIssued",
     "TokenRevoked",
     "ToolCalled",

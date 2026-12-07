@@ -40,8 +40,10 @@ Every fact in Relay is an append-only `Event` (`src/relayagents/core/events.py`)
 | `token.revoked` | `token_id, user_id, reason` | `DELETE /v1/tokens/{id}` |
 | `user.updated` | `user_id, changes` | `PATCH /v1/me` (identity bindings, posting mode) |
 | `agent.registered` | `agent_id, user_id, harness, push_url` | AgentCard registration |
+| `suggestion.made` | `suggestion_id, kind, repo, pr, paths, summary, needs_review, needs_review_reason, candidates, unmapped` | `suggest` |
+| `suggestion.resolved` | `suggestion_id, outcome (accepted/changed/declined), chosen, reason` | `resolve_suggestion` |
 
-Callers may publish only `report.posted`, `question.*`, `action_item.*`, and `decision.made` through `POST /v1/events`; every other type is produced by Relay itself (ingest, extraction, broker, approvals, standups, digests, tokens). `source` is set by the server.
+Callers may publish only `report.posted`, `question.*`, `action_item.*`, and `decision.made` through `POST /v1/events`; every other type is produced by Relay itself (ingest, extraction, broker, approvals, standups, digests, tokens, suggestions). `source` is set by the server.
 
 Adding a type: add the payload class and include it in `AnyPayload`, add a sample to `tests/test_events.py`, add a row here, and (if projections care) a branch in `core/projections.py`.
 
