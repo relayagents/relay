@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import time
 from typing import Any
 
@@ -415,7 +417,7 @@ async def test_suggest_ranks_and_records(client: httpx.AsyncClient, bound: Team)
     assert made["payload"]["unmapped"] == out["unmapped"]
 
 
-async def test_suggest_policy_off_writes_nothing(client: httpx.AsyncClient, bound: Team) -> None:
+async def test_suggest_policy_off_records_no_suggestion(client: httpx.AsyncClient, bound: Team) -> None:
     out = await _suggest_ok(
         client, bound["ada"]["agent"], policy='[review]\nmode = "off"\nrequest_via = "chat"\n'
     )
@@ -835,3 +837,53 @@ async def test_answers_to_different_suggestions_at_once_all_count(
         assert [r.status_code for r in answers] == [200, 200], [r.text for r in answers]
     live, rebuilt = await _live_and_rebuilt(services)
     assert live == rebuilt == {"grace": (2 * trials, 0)}
+
+
+# ---- what the log keeps ---------------------------------------------------------------------
+
+
+async def test_the_audit_record_keeps_file_sizes_not_file_text(
+    client: httpx.AsyncClient, bound: Team
+) -> None:
+    # Every state-changing tool call is audited with its arguments. A CODEOWNERS file can be
+    # 200000 characters and the log is append-only, so the audit keeps a size and a hash.
+    codeowners = CODEOWNERS + "\n".join(f"/pkg{i}/ @grace-gh" for i in range(2000))
+    policy = '[review]\nignore = ["*.lock"]\n'
+    authors = {"linus@example.com": 3, "stranger@example.com": 1}
+    out = await _suggest_ok(
+        client, bound["ada"]["agent"], codeowners=codeowners, policy=policy, authors=authors
+    )
+    (called,) = await _events(client, bound["ada"]["human"], "tool.called")
+    args = called["payload"]["arguments"]
+    assert args["codeowners"] == {
+        "chars": len(codeowners),
+        "sha256": hashlib.sha256(codeowners.encode()).hexdigest(),
+    }
+    assert args["policy"] == {
+        "chars": len(policy),
+        "sha256": hashlib.sha256(policy.encode()).hexdigest(),
+    }
+    assert args["authors"] == {"count": 2}
+    assert args["paths"] == ["src/api/auth.py"] and args["repo"] == "relayagents/relay"
+    assert len(json.dumps(called)) < 2000
+    # The inputs that explain the ranking live on the suggestion itself.
+    (made,) = await _events(client, bound["ada"]["human"], "suggestion.made")
+    assert made["payload"]["suggestion_id"] == out["suggestion_id"]
+    assert made["payload"]["authors"] == authors
+
+
+async def test_policy_off_leaves_only_the_audit_record(
+    client: httpx.AsyncClient, bound: Team
+) -> None:
+    await _suggest_ok(
+        client,
+        bound["ada"]["agent"],
+        policy='[review]\nmode = "off"\n',
+        authors={"linus@example.com": 3},
+    )
+    human = bound["ada"]["human"]
+    assert await _events(client, human, "suggestion.made") == []
+    (called,) = await _events(client, human, "tool.called")
+    assert called["payload"]["tool"] == "suggest"
+    assert "linus@example.com" not in json.dumps(called)
+    assert CODEOWNERS not in json.dumps(called)

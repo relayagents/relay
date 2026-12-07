@@ -438,7 +438,8 @@ async def suggest(ctx: ToolContext, inp: SuggestInput) -> SuggestOutput:
         raise ToolError(f"invalid .relay/policy.toml: {exc}") from exc
     review = policy.review
     if review.mode == "off":
-        # The team switched this off for the repository: answer, and leave no trace in the log.
+        # The team switched this off for the repository: answer, and record no suggestion. The
+        # call itself is still audited, like every state-changing tool call, without file text.
         return SuggestOutput(
             suggestion_id=None,
             needs_review=NeedsReview(
@@ -524,6 +525,7 @@ async def suggest(ctx: ToolContext, inp: SuggestInput) -> SuggestOutput:
                 needs_review_reason=needs.reason,
                 candidates=candidates,
                 unmapped=unmapped,
+                authors=dict(inp.authors) if scored_paths else {},
             ),
             actor=ctx.actor,
             source=_source_for(ctx),

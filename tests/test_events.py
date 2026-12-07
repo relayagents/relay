@@ -97,6 +97,7 @@ SAMPLES: dict[str, ev.Payload] = {
             )
         ],
         unmapped=["@relayagents/core"],
+        authors={"grace@example.com": 4},
     ),
     "suggestion.resolved": ev.SuggestionResolved(
         suggestion_id="sug_1", outcome="changed", chosen="linus"

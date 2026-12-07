@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
+from typing import Any
+
 from pydantic import BaseModel
 
 from relayagents.tools import handlers, schemas
@@ -59,6 +62,22 @@ def _render_suggestion(out: BaseModel) -> str:
         return out.needs_review.reason  # type: ignore[attr-defined,no-any-return]
     lines = [f"{c.score:.3f}  {c.user}  {'; '.join(c.reasons)}" for c in candidates]
     return "\n".join([*lines, f"suggestion {out.suggestion_id}"])  # type: ignore[attr-defined]
+
+
+def _audit_suggest(args: dict[str, Any]) -> dict[str, Any]:
+    """Keep the audit record small: the size and hash of each file, and how many authors.
+
+    A CODEOWNERS file can be 200000 characters and the log is append-only. The hash still shows
+    whether two calls saw the same file. The authors that explain a ranking are kept on
+    ``suggestion.made``; when the policy is off nothing was ranked, so none are kept at all.
+    """
+    out = dict(args)
+    for key in ("codeowners", "policy"):
+        text = out.get(key)
+        if isinstance(text, str):
+            out[key] = {"chars": len(text), "sha256": hashlib.sha256(text.encode()).hexdigest()}
+    out["authors"] = {"count": len(out.get("authors") or {})}
+    return out
 
 
 TOOLS: tuple[ToolSpec, ...] = (
@@ -170,6 +189,7 @@ TOOLS: tuple[ToolSpec, ...] = (
         action_type="relay.suggest",
         positional=("repo",),
         render=_render_suggestion,
+        audit_arguments=_audit_suggest,
     ),
     ToolSpec(
         name="resolve_suggestion",

@@ -315,6 +315,10 @@ class SuggestionMade(Payload):
     unmapped: list[str] = Field(
         default_factory=list, description="Owners and authors that match no Relay user."
     )
+    authors: dict[str, int] = Field(
+        default_factory=dict,
+        description="Recent authors of the changed paths as the agent sent them: email -> commits.",
+    )
 
 
 class SuggestionResolved(Payload):

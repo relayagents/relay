@@ -58,7 +58,8 @@ for the same file: the last matching pattern wins, and a pattern with no owners 
 - **`unmapped`** lists owners and authors Relay could not tie to exactly one member. A team handle
   (`@org/team`) is always unmapped, and so is a login or email that two members share. Relay
   never guesses who someone is.
-- **`suggestion_id`** is `null` when the policy turns suggestions off; nothing is recorded then.
+- **`suggestion_id`** is `null` when the policy turns suggestions off. No suggestion is recorded
+  then. The call still appears in the audit trail, like every state-changing tool call.
 
 ## How candidates are ranked
 
@@ -103,6 +104,10 @@ the first answer stands.
 
 Accepting anyone but the top suggestion is recorded as `changed`. The person who asked cannot be
 the one picked.
+
+The audit record of a `suggest` call (`tool.called`) keeps the size and SHA-256 of the CODEOWNERS
+and policy text, not the text, and the number of authors, not their addresses. The authors that
+explain a ranking are stored on `suggestion.made`.
 
 Suggestions and outcomes are the events `suggestion.made` and `suggestion.resolved`. The counts
 live in the `suggestion_stats` projection, one row per person, kind, and requester, which
