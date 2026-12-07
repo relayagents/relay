@@ -889,3 +889,24 @@ async def test_policy_off_leaves_only_the_audit_record(
     assert called["payload"]["tool"] == "suggest"
     assert "linus@example.com" not in json.dumps(called)
     assert CODEOWNERS not in json.dumps(called)
+
+
+async def test_suggestions_stay_out_of_recall(client: httpx.AsyncClient, bound: Team) -> None:
+    # A suggestion is bookkeeping about a pull request, not something the team decided or did.
+    # Indexed, its one-line summary would crowd real hits out of recall on every pull request.
+    agent = auth(bound["ada"]["agent"])
+    r = await client.post(
+        f"{TOOLS_PREFIX}/report", json={"text": "Rotated the token signing key"}, headers=agent
+    )
+    assert r.status_code == 200, r.text
+    for _ in range(3):
+        await _suggest_ok(client, bound["ada"]["agent"], summary="Tighten token checks")
+    r = await client.post(
+        f"{TOOLS_PREFIX}/recall",
+        json={"query": "token", "limit": 3, "kinds": ["event"]},
+        headers=agent,
+    )
+    assert r.status_code == 200, r.text
+    assert [h["text"] for h in r.json()["hits"]] == [
+        "[report.posted] Rotated the token signing key"
+    ]
