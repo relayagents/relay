@@ -1,6 +1,7 @@
 """SQLAlchemy tables.
 
-``events`` is the log. ``action_items`` and ``decisions`` are projections (rebuildable). The
+``events`` is the log. ``action_items``, ``decisions``, ``suggestions``, and ``suggestion_stats``
+are projections (rebuildable). The
 rest is operational state that is not derivable from events (credentials, agent registry,
 delivery bookkeeping).
 """
@@ -230,3 +231,38 @@ class DecisionRow(Base):
     supersedes: Mapped[str | None] = mapped_column(String(40), nullable=True)
     superseded_by: Mapped[str | None] = mapped_column(String(40), nullable=True)
     source_event_id: Mapped[str] = mapped_column(String(40))
+
+
+class SuggestionRow(Base):
+    """One ``suggestion.made`` and, once the person answered, its ``suggestion.resolved``."""
+
+    __tablename__ = "suggestions"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(16))
+    requester: Mapped[str] = mapped_column(String(64), index=True)  # the asking agent's human
+    top_candidate: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    status: Mapped[str] = mapped_column(
+        String(16), default="open"
+    )  # open | accepted | changed | declined
+    chosen: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    source_event_id: Mapped[str] = mapped_column(String(40))
+    created_at: Mapped[datetime] = mapped_column(TZDateTime)
+    resolved_at: Mapped[datetime | None] = mapped_column(TZDateTime, nullable=True)
+
+
+class SuggestionStatRow(Base):
+    """How often a person's suggestions were taken up, per kind and per person who asked.
+
+    Scales their ranking (ADR-0014). Kept per requester so that one teammate's outcomes can be
+    counted only up to a cap: the counts are shared by the team, and nobody should be able to
+    bury a colleague by declining them over and over.
+    """
+
+    __tablename__ = "suggestion_stats"
+
+    user_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(16), primary_key=True)
+    requester: Mapped[str] = mapped_column(String(64), primary_key=True)
+    accepted: Mapped[int] = mapped_column(Integer, default=0)
+    rejected: Mapped[int] = mapped_column(Integer, default=0)

@@ -16,6 +16,7 @@ DEFAULT_POLICY: dict[str, Policy] = {
     "relay.report": "auto",
     "relay.ask": "auto",
     "relay.recall": "auto",
+    "relay.suggest": "auto",  # ranks people and records the outcome; sends nothing
     # Chat
     "slack.dm.owner": "auto",  # an agent DMing its own human
     "slack.post.as_agent": "auto",  # attributed "posted by X's agent"
@@ -25,6 +26,7 @@ DEFAULT_POLICY: dict[str, Policy] = {
     "github.issue.create": "approve",
     "github.issue.comment": "approve",
     "github.pr.create": "approve",
+    "github.pr.request_review": "approve",  # asking a teammate for their time
     "github.push": "forbid",  # coding agents work on branches inside the sandbox; humans push
     # Google Workspace
     "workspace.doc.read": "auto",

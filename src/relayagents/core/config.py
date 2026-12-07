@@ -85,6 +85,31 @@ class Settings(BaseSettings):
     digest_hour_utc: int = 17
     digest_minute_utc: int = 0
 
+    # Reviewer suggestions (ADR-0014): how the ranking weighs its signals. Scores only rank
+    # candidates against each other; see docs/suggestions.md for the formula.
+    suggest_weight_ownership: float = Field(
+        default=1.0, ge=0, description="Weight of owning the changed files (CODEOWNERS)."
+    )
+    suggest_weight_familiarity: float = Field(
+        default=1.0, ge=0, description="Weight of having written recent commits to them."
+    )
+    suggest_outcome_prior: float = Field(
+        default=5.0,
+        gt=0,
+        description=(
+            "How slowly past outcomes move a person's ranking: with a prior of 5, five passed-over "
+            "suggestions and none accepted halve their score. Must be above zero."
+        ),
+    )
+    suggest_outcome_cap: int = Field(
+        default=5,
+        ge=1,
+        description=(
+            "The most one teammate's outcomes count for, and against, one person. Counts are "
+            "shared by the team, so this keeps anyone from burying a colleague's ranking."
+        ),
+    )
+
     @property
     def is_sqlite(self) -> bool:
         return self.database_url.startswith("sqlite")

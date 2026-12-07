@@ -40,8 +40,10 @@ Every fact in Relay is an append-only `Event` (`src/relayagents/core/events.py`)
 | `token.revoked` | `token_id, user_id, reason` | `DELETE /v1/tokens/{id}` |
 | `user.updated` | `user_id, changes` | `PATCH /v1/me` (identity bindings, posting mode) |
 | `agent.registered` | `agent_id, user_id, harness, push_url` | AgentCard registration |
+| `suggestion.made` | `suggestion_id, kind, repo, pr, paths, summary, needs_review, needs_review_reason, candidates, unmapped, authors` | `suggest` |
+| `suggestion.resolved` | `suggestion_id, outcome (accepted/changed/declined), chosen, reason` | `resolve_suggestion` |
 
-Callers may publish only `report.posted`, `question.*`, `action_item.*`, and `decision.made` through `POST /v1/events`; every other type is produced by Relay itself (ingest, extraction, broker, approvals, standups, digests, tokens). `source` is set by the server.
+Callers may publish only `report.posted`, `question.*`, `action_item.*`, and `decision.made` through `POST /v1/events`; every other type is produced by Relay itself (ingest, extraction, broker, approvals, standups, digests, tokens, suggestions). `source` is set by the server.
 
 Adding a type: add the payload class and include it in `AnyPayload`, add a sample to `tests/test_events.py`, add a row here, and (if projections care) a branch in `core/projections.py`.
 
@@ -51,6 +53,7 @@ Adding a type: add the payload class and include it in `AnyPayload`, add a sampl
 |---|---|---|
 | `events` | **truth** | `seq` bigint cursor, `id` unique, JSON `payload`/`provenance`, `text_index` for lexical search, `embedding vector(1536)` (pgvector; JSON on SQLite), GIN full-text index on Postgres |
 | `action_items`, `decisions` | projection | rebuilt by `relay replay --rebuild-projections` |
+| `suggestions`, `suggestion_stats` | projection | each suggestion with its outcome, and accepted/passed-over counts per person and requester that scale reviewer ranking (ADR-0014); rebuilt by `relay replay --rebuild-projections` |
 | pgvector embeddings (`events.embedding`) | projection | rebuilt by `relay replay --rebuild-graph` |
 | knowledge graph | projection, **opt-in** | `RELAY_MEMORY_BACKEND=graphiti-kuzu`; off by default (ADR-0005) |
 | `users` | operational | identity, Slack/GitHub ids, timezone, `standup_mode`, `standup_time` |
