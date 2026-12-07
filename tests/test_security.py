@@ -257,7 +257,7 @@ def test_redaction_is_recursive() -> None:
     }
 
 
-async def test_approval_details_are_redacted(client: httpx.AsyncClient, team) -> None:  # type: ignore[no-untyped-def]
+async def test_approval_details_are_redacted(client: httpx.AsyncClient, services, team) -> None:  # type: ignore[no-untyped-def]
     r = await client.post(
         f"{TOOLS_PREFIX}/request_approval",
         json={
@@ -276,6 +276,12 @@ async def test_approval_details_are_redacted(client: httpx.AsyncClient, team) ->
         )
     ).json()[0]
     assert ev["payload"]["details"] == {"headers": {"Authorization": "***"}}
+    # the stored approval row too, not only the event
+    from relayagents.core.models import ApprovalRow
+
+    async with services.db.session() as session:
+        row = await session.get(ApprovalRow, r.json()["approval_id"])
+    assert row is not None and row.details == {"headers": {"Authorization": "***"}}
 
 
 async def test_upload_size_cap(client: httpx.AsyncClient, team, services) -> None:  # type: ignore[no-untyped-def]
