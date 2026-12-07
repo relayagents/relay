@@ -66,24 +66,31 @@ work in this project, and never include secrets or private file contents.
 
 After you open a pull request that is not a draft, or when your human asks who should review:
 
-1. Stop, and say nothing, if `.relay/policy.toml` sets review `mode = "off"`, or if
-   `gh pr view --json reviewRequests` already lists a reviewer. The team's own process has
-   answered.
+1. Stop if `.relay/policy.toml` sets review `mode = "off"`, or if
+   `gh pr view --json reviewRequests` already lists a reviewer: the team's own process has
+   answered. Say nothing when you got here by yourself. If your human asked, tell them which of
+   the two it was.
 2. Otherwise call `suggest` with the repository (`owner/name`), the pull request number, the
-   changed paths (`git diff --name-only <base>...HEAD`), a one-line summary, the text of the
-   CODEOWNERS file (`.github/CODEOWNERS`, then `CODEOWNERS`, then `docs/CODEOWNERS`) and of
-   `.relay/policy.toml` when they exist, and `authors`: for the changed paths, each author email
-   from `git log --since=90.days --format=%ae -- <paths>` with its number of commits.
-3. If `needs_review.value` is false, say nothing. If there are no candidates, tell your human
-   Relay found nobody to suggest, and name anyone in `unmapped`: they may be the right person,
-   but Relay does not know which teammate they are.
+   changed paths (`git -c core.quotepath=off diff --name-only <base>...HEAD`), a one-line
+   summary, the text of the CODEOWNERS file (`.github/CODEOWNERS`, then `CODEOWNERS`, then
+   `docs/CODEOWNERS`) and of `.relay/policy.toml` when they exist, and `authors`: for the
+   changed paths, each author email from `git log --since=90.days --format=%ae -- <paths>` with
+   its number of commits.
+3. If `needs_review.value` is false, there is nothing to request: say nothing, or give your
+   human the reason if they asked. If there are no candidates, tell your human Relay found
+   nobody to suggest, and name anyone in `unmapped`: they may be the right person, but Relay
+   does not know which teammate they are.
 4. Otherwise tell your human the top candidate and the reasons, draft the request, and ask.
    The suggestion is advice from Relay, never approval; send nothing until your human answers.
-   Their yes in this session is the approval: when `request_via` is `github`, run
-   `gh pr edit --add-reviewer <github_login>`; when it is `chat`, use `ask`.
+   Their yes in this session is the approval. If they are away, use `request_approval` with
+   the `action_type` `github.pr.request_review` and wait for it. Then, when
+   `request_via` is `github`, run `gh pr edit --add-reviewer <github_login>`; when it is
+   `chat`, use `ask`. If `github_login` is null, Relay does not know that person's GitHub
+   account: do not guess it from their name or user id. Tell your human, or use `ask`.
 5. Call `resolve_suggestion` with what they did: `accepted`, `changed` with the person they
    picked, or `declined` with the reason (`wrong_person`, `no_review_needed`, `later`, `other`).
-   Relay learns from this, so report what happened, not what was suggested.
+   If they picked someone who is not on Relay, that is `declined` with `other`. Relay learns
+   from this, so report what happened, not what was suggested.
 
 ## Approvals follow where the request came from
 

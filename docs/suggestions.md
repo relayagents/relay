@@ -57,7 +57,10 @@ for the same file: the last matching pattern wins, and a pattern with no owners 
 - **`score` ranks candidates against each other. It is not a probability.**
 - **`unmapped`** lists owners and authors Relay could not tie to exactly one member. A team handle
   (`@org/team`) is always unmapped, and so is a login or email that two members share. Relay
-  never guesses who someone is.
+  never guesses who someone is. When every changed file is ignored nothing is ranked, so the
+  list is empty.
+- **`github_login`** is `null` for a member Relay matched by email only. A review request on
+  GitHub needs the login, so the agent must ask rather than guess it.
 - **`suggestion_id`** is `null` when the policy turns suggestions off. No suggestion is recorded
   then. The call still appears in the audit trail, like every state-changing tool call.
 
@@ -102,8 +105,10 @@ the first answer stands.
 | `declined` with `wrong_person` | the top suggestion gets one rejected |
 | `declined` with `no_review_needed`, `later`, or `other` | nothing changes |
 
-Accepting anyone but the top suggestion is recorded as `changed`. The person who asked cannot be
-the one picked.
+Relay records what happened, whichever word the agent used: picking the top suggestion is
+`accepted` and picking anyone else is `changed`. The reply says which was recorded. The person
+who asked cannot be the one picked, and the person picked must be a Relay user; a reviewer from
+outside the team is `declined` with `other`.
 
 The audit record of a `suggest` call (`tool.called`) keeps the size and SHA-256 of the CODEOWNERS
 and policy text, not the text, and the number of authors, not their addresses. The authors that
@@ -139,14 +144,20 @@ a misspelled `mode` must not leave suggestions switched on.
 - **Identity is self-declared.** A member is matched by the GitHub login and email on their Relay
   user, which each person sets and nothing verifies yet (#27), and git author emails can be
   forged. That is good enough to rank a suggestion a person will read. It is not proof of who
-  someone is, and nothing else in Relay should treat it as one.
+  someone is, and nothing else in Relay should treat it as one. One consequence: a member who
+  sets their login to a colleague's takes both of them out of every ranking, because a shared
+  login maps to nobody. The change needs their own human token and is logged as `user.updated`.
+- **Recent commits are counted as the agent counted them.** If the agent runs `git log` over
+  every changed path, commits to ignored files are in the totals too.
 - **Acceptance counts are shared by the team.** A member's outcomes move a teammate's ranking for
   everyone, up to the cap above. Each one is an attributed event in the log, so it can be audited
   and replayed.
-- **Limits.** A policy file is at most 20000 characters and a pattern at most 512; a CODEOWNERS
-  line with a longer pattern is skipped. One call may ask for at most 250000 pattern matches,
-  counted as (CODEOWNERS rules + ignore patterns) × changed files, and past that Relay says how
-  many paths to send instead. Matching also stops after two seconds of CPU time, which only a
-  file written to be slow should reach.
+- **Limits.** CODEOWNERS text is at most 200000 characters (GitHub itself allows 3 MB), a policy
+  file at most 20000, and a pattern at most 512; a CODEOWNERS line with a longer pattern is
+  skipped. One call may ask for at most 1000000 pattern matches, counted as (CODEOWNERS rules +
+  ignore patterns) × changed files, and past that Relay says how many paths to send instead.
+  Matching also stops after two seconds of CPU time, which only a file written to be slow
+  should reach.
 - **Paths.** `git diff --name-only` output passed as one string, a path per line, is split into
-  paths. A path given twice counts once.
+  paths. A name git printed in quotes with escapes (it does that for non-ASCII names) is read as
+  git wrote it. A path given twice counts once.

@@ -122,7 +122,7 @@ own `relay` login. Why it works this way: [ADR-0010](docs/adr/0010-coding-agents
 
 ## The tool surface
 
-The same nine operations exist as MCP tools, `relay` subcommands, and `POST /v1/tools/<name>`, generated from one definition ([src/relayagents/tools/registry.py](src/relayagents/tools/registry.py)) so they cannot drift.
+The same eleven operations exist as MCP tools, `relay` subcommands, and `POST /v1/tools/<name>`, generated from one definition ([src/relayagents/tools/registry.py](src/relayagents/tools/registry.py)) so they cannot drift.
 
 | Operation | Purpose |
 |---|---|
