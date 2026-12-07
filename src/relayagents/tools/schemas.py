@@ -210,6 +210,7 @@ class PostOutput(ToolOutput):
 
 # ---- suggest --------------------------------------------------------------------------------
 
+MAX_PATHS = 500
 MAX_PATH_CHARS = 1024
 MAX_AUTHORS = 500
 MAX_AUTHOR_CHARS = 320  # the longest valid email address
@@ -221,8 +222,10 @@ class SuggestInput(ToolInput):
     )
     paths: list[str] = Field(
         min_length=1,
-        max_length=500,
-        description="Changed paths, relative to the repository root.",
+        description=(
+            f"Changed paths, relative to the repository root, at most {MAX_PATHS}. Output of"
+            " `git diff --name-only` given as one string, a path per line, is split."
+        ),
     )
     kind: Literal["review"] = Field(
         default="review", description="What to suggest. 'review' ranks possible reviewers."
@@ -251,11 +254,20 @@ class SuggestInput(ToolInput):
     @classmethod
     def _check_paths(cls, paths: list[str]) -> list[str]:
         seen: dict[str, None] = {}
-        for raw in paths:
-            path = raw.strip().removeprefix("./").lstrip("/")
-            if not path or len(path) > MAX_PATH_CHARS:
-                raise ValueError(f"each path must be 1 to {MAX_PATH_CHARS} characters")
-            seen.setdefault(path)  # a path given twice is one changed file
+        for entry in paths:
+            # An agent may hand over `git diff --name-only` output whole: one path per line.
+            lines = [line.strip() for line in entry.splitlines()] if entry.strip() else [""]
+            for line in lines:
+                if not line and len(lines) > 1:
+                    continue  # blank lines inside a pasted block
+                path = line.removeprefix("./").lstrip("/")
+                if not path or len(path) > MAX_PATH_CHARS:
+                    raise ValueError(f"each path must be 1 to {MAX_PATH_CHARS} characters")
+                if any(ord(ch) < 32 or ord(ch) == 127 for ch in path):
+                    raise ValueError("a path cannot contain control characters")
+                seen.setdefault(path)  # a path given twice is one changed file
+        if len(seen) > MAX_PATHS:
+            raise ValueError(f"at most {MAX_PATHS} paths")
         return list(seen)
 
     @field_validator("authors")

@@ -655,3 +655,29 @@ async def test_the_person_who_asked_cannot_be_the_reviewer(
     )
     assert r.status_code == 400
     assert "cannot review their own change" in r.json()["detail"]
+
+
+async def test_suggest_splits_paths_pasted_as_one_block(
+    client: httpx.AsyncClient, bound: Team
+) -> None:
+    # `git diff --name-only` output handed over whole is one string with a path per line.
+    out = await _suggest_ok(client, bound["ada"]["agent"], paths=["src/api/auth.py\nREADME.md\n"])
+    assert out["candidates"][0]["reasons"] == ["code owner of 1 of 2 changed files"]
+    (made,) = await _events(client, bound["ada"]["human"], "suggestion.made")
+    assert made["payload"]["paths"] == ["src/api/auth.py", "README.md"]
+
+
+async def test_suggest_refuses_control_characters_in_a_path(
+    client: httpx.AsyncClient, bound: Team
+) -> None:
+    r = await client.post(
+        SUGGEST, json=_body(paths=["src/a\x00b.py"]), headers=auth(bound["ada"]["agent"])
+    )
+    assert r.status_code == 422, r.text
+
+
+async def test_suggest_caps_paths_after_splitting(client: httpx.AsyncClient, bound: Team) -> None:
+    block = "\n".join(f"src/f{i}.py" for i in range(501))
+    r = await client.post(SUGGEST, json=_body(paths=[block]), headers=auth(bound["ada"]["agent"]))
+    assert r.status_code == 422, r.text
+    assert "at most 500 paths" in r.text
