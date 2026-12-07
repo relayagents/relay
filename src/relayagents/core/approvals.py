@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, cast
 
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -126,7 +126,8 @@ async def request(
     chat: ChatApp | None = None,
     provenance: Provenance | None = None,
 ) -> ApprovalRow:
-    clean_details: dict[str, Any] = redact(details or {})
+    # Rebind rather than rename, so every use below gets the redacted copy.
+    details = cast(dict[str, Any], redact(details or {}))
     action = redact(action)
     now = datetime.now(UTC)
     approval_id = new_id("apr")
@@ -137,7 +138,7 @@ async def request(
             action=action,
             action_type=action_type,
             requested_of=requested_of,
-            details=clean_details,
+            details=details,
             expires_at=expires,
         ),
         actor=requester,
