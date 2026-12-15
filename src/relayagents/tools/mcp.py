@@ -71,7 +71,8 @@ def build_mcp_server(services: Services) -> MCPServer:
             annotations=ToolAnnotations(
                 read_only_hint=spec.read_only,
                 destructive_hint=False,
-                open_world_hint=spec.action_type not in (None, "relay.report", "relay.ask"),
+                open_world_hint=spec.action_type
+                not in (None, "relay.report", "relay.ask", "relay.suggest"),
             ),
         )
     return server

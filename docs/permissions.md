@@ -37,6 +37,7 @@ Rules that keep an agent from escalating to its human:
 | `relay.report` | auto | events only |
 | `relay.ask` | auto | events only; the asked human is notified |
 | `relay.recall` | auto | read |
+| `relay.suggest` | auto | events only; ranks people and records the outcome, and nothing is sent to anyone |
 | `slack.dm.owner` | auto | an agent messaging its own human |
 | `slack.post.as_agent` | auto | attributed "posted by X's agent"; channel ids only, never a user or DM id |
 | `slack.post.as_user` | forbid | never impersonate a human |
@@ -44,6 +45,7 @@ Rules that keep an agent from escalating to its human:
 | `github.issue.create` | approve | |
 | `github.issue.comment` | approve | |
 | `github.pr.create` | approve | |
+| `github.pr.request_review` | approve | asking a teammate to review; `suggest` only proposes who |
 | `github.push` | forbid | coding agents work on branches in the sandbox; humans push |
 | `workspace.doc.read` | auto | under the user's own grant |
 | `workspace.doc.write` | approve | |

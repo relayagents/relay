@@ -26,8 +26,16 @@ _TEXT_FIELDS = (
 )
 
 
+# Bookkeeping, not team memory: these never enter keyword search or get an embedding. A
+# suggestion's one-line summary would otherwise crowd reports and decisions out of `recall` on
+# every pull request, and cost an embedding call each time.
+_UNINDEXED_TYPES = frozenset({"suggestion.made", "suggestion.resolved"})
+
+
 def flatten_text(event: Event) -> str:
-    """Searchable text for the event, used by keyword/full-text search."""
+    """Searchable text for the event, used by keyword/full-text search. Empty: not searchable."""
+    if event.type in _UNINDEXED_TYPES:
+        return ""
     data = event.payload.model_dump()
     parts: list[str] = []
     for key in _TEXT_FIELDS:

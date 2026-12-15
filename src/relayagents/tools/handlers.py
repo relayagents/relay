@@ -3,15 +3,18 @@ changes state. Handlers are transport-agnostic: the same function serves MCP, CL
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import re
 from datetime import UTC, datetime
 
 import structlog
+from sqlalchemy import select
 
 from relayagents.api.a2a_broker import broker
 from relayagents.api.a2a_broker.types import Message
 from relayagents.core import approvals
+from relayagents.core.codeowners import parse_codeowners
 from relayagents.core.events import (
     EVENT_TYPES,
     ActionItemClosed,
@@ -20,18 +23,34 @@ from relayagents.core.events import (
     Provenance,
     QuestionOpened,
     ReportPosted,
+    SuggestionCandidate,
+    SuggestionMade,
+    SuggestionResolved,
     ToolCalled,
     ToolResult,
 )
 from relayagents.core.ids import new_id
 from relayagents.core.indexing import index_later
-from relayagents.core.models import ActionItemRow
+from relayagents.core.models import ActionItemRow, SuggestionRow, UserRow
 from relayagents.core.permissions import is_forbidden, policy_for
 from relayagents.core.projections import apply as project
-from relayagents.core.projections import list_decisions, list_items
+from relayagents.core.projections import (
+    apply_resolution,
+    list_decisions,
+    list_items,
+    suggestion_stats,
+)
 from relayagents.core.protocols import MemoryHit
 from relayagents.core.redact import redact
+from relayagents.core.repo_policy import parse_policy
 from relayagents.core.store import EventStore, parse_since
+from relayagents.core.suggestions import (
+    MATCH_BUDGET,
+    MATCH_CPU_SECONDS,
+    match_paths,
+    resolve_identities,
+    score_reviewers,
+)
 from relayagents.tools.context import ToolContext
 from relayagents.tools.schemas import (
     ActionItem,
@@ -45,6 +64,7 @@ from relayagents.tools.schemas import (
     ItemsInput,
     ItemsOutput,
     MyItemsInput,
+    NeedsReview,
     PostInput,
     PostOutput,
     RecallInput,
@@ -53,6 +73,11 @@ from relayagents.tools.schemas import (
     ReportOutput,
     RequestApprovalInput,
     RequestApprovalOutput,
+    ResolveSuggestionInput,
+    ResolveSuggestionOutput,
+    ReviewerCandidate,
+    SuggestInput,
+    SuggestOutput,
 )
 
 log = structlog.get_logger()
@@ -402,6 +427,178 @@ async def post(ctx: ToolContext, inp: PostInput) -> PostOutput:
     return PostOutput(channel=ref.channel, ts=ref.ts, event_id=result_ev.id)
 
 
+# ---- suggest --------------------------------------------------------------------------------
+
+
+async def suggest(ctx: ToolContext, inp: SuggestInput) -> SuggestOutput:
+    """Rank who should review a change. Deterministic, no model, and nothing is sent to anyone."""
+    try:
+        policy = parse_policy(inp.policy)
+    except ValueError as exc:
+        raise ToolError(f"invalid .relay/policy.toml: {exc}") from exc
+    review = policy.review
+    if review.mode == "off":
+        # The team switched this off for the repository: answer, and record no suggestion. The
+        # call itself is still audited, like every state-changing tool call, without file text.
+        return SuggestOutput(
+            suggestion_id=None,
+            needs_review=NeedsReview(
+                value=False, reason="review suggestions are off for this repository"
+            ),
+            candidates=[],
+            unmapped=[],
+            request_via=review.request_via,
+        )
+
+    rules = parse_codeowners(inp.codeowners or "")
+    per_path = len(rules) + len(review.ignore)
+    if per_path * len(inp.paths) > MATCH_BUDGET:
+        raise ToolError(
+            f"too much to match: {len(rules)} CODEOWNERS rules and {len(review.ignore)} ignore"
+            f" patterns x {len(inp.paths)} changed files; send at most"
+            f" {MATCH_BUDGET // per_path} paths"
+        )
+    # Pattern matching is plain CPU work, so it runs off the event loop, and it stops itself
+    # when a file written to be slow would otherwise keep a thread busy.
+    try:
+        owners = await asyncio.to_thread(
+            match_paths, inp.paths, review.ignore, rules, cpu_seconds=MATCH_CPU_SECONDS
+        )
+    except TimeoutError as exc:
+        raise ToolError(
+            "matching these patterns took too long; send fewer paths, or check the CODEOWNERS"
+            " and policy files for very long wildcard patterns"
+        ) from exc
+
+    scored_paths = list(owners)
+    candidates: list[SuggestionCandidate] = []
+    unmapped: list[str] = []
+    logins: dict[str, str | None] = {}
+    async with ctx.db.session() as session:
+        if scored_paths:
+            needs = NeedsReview(value=True, reason="changed files outside the ignore list")
+            identities = {o for found in owners.values() for o in found} | set(inp.authors)
+            mapped, unmapped = await resolve_identities(session, identities)
+            commits: dict[str, int] = {}
+            for who, count in inp.authors.items():
+                if who in mapped:
+                    commits[mapped[who]] = commits.get(mapped[who], 0) + count
+            ranked = score_reviewers(
+                paths=scored_paths,
+                owners_by_path={
+                    p: [mapped[o] for o in found if o in mapped] for p, found in owners.items()
+                },
+                commits_by_user=commits,
+                total_commits=sum(inp.authors.values()),
+                stats=await suggestion_stats(
+                    session, inp.kind, cap=ctx.settings.suggest_outcome_cap
+                ),
+                requester=ctx.user_id,
+                w_ownership=ctx.settings.suggest_weight_ownership,
+                w_familiarity=ctx.settings.suggest_weight_familiarity,
+                prior=ctx.settings.suggest_outcome_prior,
+            )[: inp.limit]
+            candidates = [
+                SuggestionCandidate(user=s.user, score=s.score, reasons=list(s.reasons))
+                for s in ranked
+            ]
+            if candidates:
+                rows = await session.execute(
+                    select(UserRow.id, UserRow.github_login).where(
+                        UserRow.id.in_([c.user for c in candidates])
+                    )
+                )
+                logins = {user_id: login for user_id, login in rows.all()}
+        else:
+            needs = NeedsReview(value=False, reason="every changed file is on the ignore list")
+
+        suggestion_id = new_id("sug")
+        ev = Event.new(
+            SuggestionMade(
+                suggestion_id=suggestion_id,
+                kind=inp.kind,
+                repo=inp.repo,
+                pr=inp.pr,
+                paths=list(inp.paths),
+                summary=redact(inp.summary) if inp.summary else None,
+                needs_review=needs.value,
+                needs_review_reason=needs.reason,
+                candidates=candidates,
+                unmapped=unmapped,
+                authors=dict(inp.authors) if scored_paths else {},
+            ),
+            actor=ctx.actor,
+            source=_source_for(ctx),
+            thread_id=suggestion_id,
+        )
+        await EventStore(session).append(ev)
+        await project(session, ev)
+        await session.commit()
+    return SuggestOutput(
+        suggestion_id=suggestion_id,
+        needs_review=needs,
+        candidates=[
+            ReviewerCandidate(
+                user=c.user, github_login=logins.get(c.user), score=c.score, reasons=c.reasons
+            )
+            for c in candidates
+        ],
+        unmapped=unmapped,
+        request_via=review.request_via,
+    )
+
+
+async def resolve_suggestion(
+    ctx: ToolContext, inp: ResolveSuggestionInput
+) -> ResolveSuggestionOutput:
+    """Record what the person did with a suggestion. The first answer stands."""
+    sid = inp.suggestion_id
+    outcome = inp.outcome
+    chosen = (ctx.resolve_user(inp.chosen) or "").lower() or None
+    async with ctx.db.session() as session:
+        row = await session.get(SuggestionRow, sid)
+        if row is None:
+            raise ToolError(f"no such suggestion: {sid}")
+        if row.requester != ctx.user_id:
+            raise ToolError("only the person who asked can resolve this suggestion")
+        if row.status != "open":
+            raise ToolError(f"suggestion {sid} is already resolved")
+        if outcome == "declined":
+            if inp.reason is None:
+                raise ToolError("outcome 'declined' needs reason")
+            chosen = None
+        else:
+            if outcome == "changed" and chosen is None:
+                raise ToolError("outcome 'changed' needs chosen")
+            chosen = chosen or row.top_candidate
+            if chosen is None:
+                raise ToolError("nothing to accept: the suggestion had no candidates")
+            if await session.get(UserRow, chosen) is None:
+                raise ToolError(f"unknown user: {chosen}")
+            if chosen == row.requester:
+                raise ToolError("the person who asked cannot review their own change")
+            # Say what happened: picking anyone but the top suggestion is a change.
+            outcome = "accepted" if chosen == row.top_candidate else "changed"
+        ev = Event.new(
+            SuggestionResolved(
+                suggestion_id=sid,
+                outcome=outcome,
+                chosen=chosen,
+                reason=inp.reason if outcome == "declined" else None,
+            ),
+            actor=ctx.actor,
+            source=_source_for(ctx),
+            thread_id=sid,
+        )
+        # Claim first: of two answers that arrive together, exactly one gets through, and the
+        # other leaves no event behind.
+        if not await apply_resolution(session, ev):
+            raise ToolError(f"suggestion {sid} is already resolved")
+        await EventStore(session).append(ev)
+        await session.commit()
+    return ResolveSuggestionOutput(event_id=ev.id, status=outcome)
+
+
 __all__ = [
     "Actor",
     "ask",
@@ -413,4 +610,6 @@ __all__ = [
     "recall",
     "report",
     "request_approval",
+    "resolve_suggestion",
+    "suggest",
 ]

@@ -545,7 +545,8 @@ def replay(
     rebuild_projections: Annotated[
         bool,
         typer.Option(
-            "--rebuild-projections", help="Rebuild action_items/decisions tables from the log"
+            "--rebuild-projections",
+            help="Rebuild the projection tables (action items, decisions, suggestions) from the log",
         ),
     ] = False,
 ) -> None:

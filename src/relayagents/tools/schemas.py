@@ -6,7 +6,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
 
 from relayagents.core.events import Event
 from relayagents.core.protocols import MemoryHit
@@ -206,3 +206,168 @@ class PostOutput(ToolOutput):
     channel: str
     ts: str
     event_id: str
+
+
+# ---- suggest --------------------------------------------------------------------------------
+
+MAX_PATHS = 500
+MAX_PATH_CHARS = 1024
+MAX_AUTHORS = 500
+MAX_AUTHOR_CHARS = 320  # the longest valid email address
+
+
+_GIT_ESCAPES = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}
+
+
+def _git_unquote(name: str) -> str:
+    """Read a file name the way git printed it.
+
+    Without ``core.quotepath=off``, git wraps a name that has non-ASCII or special characters in
+    double quotes and writes those bytes as backslash escapes: ``"docs/caf\\303\\251.md"``. Taken
+    literally that string matches no CODEOWNERS pattern, so the file would silently get no owner.
+    """
+    if len(name) < 2 or not (name.startswith('"') and name.endswith('"')):
+        return name
+    body = name[1:-1]
+    out = bytearray()
+    i = 0
+    while i < len(body):
+        ch = body[i]
+        if ch != "\\":
+            out += ch.encode()
+            i += 1
+        elif body[i + 1 : i + 4].isdigit() and len(body[i + 1 : i + 4]) == 3:
+            try:
+                out.append(int(body[i + 1 : i + 4], 8))
+            except ValueError as exc:  # not octal, or above \\377
+                raise ValueError("a quoted path has an escape git would not write") from exc
+            i += 4
+        elif body[i + 1 : i + 2] in _GIT_ESCAPES:
+            out.append(_GIT_ESCAPES[body[i + 1]])
+            i += 2
+        else:
+            raise ValueError("a quoted path has an escape git would not write")
+    try:
+        return out.decode()
+    except UnicodeDecodeError as exc:
+        raise ValueError("a quoted path is not valid UTF-8") from exc
+
+
+class SuggestInput(ToolInput):
+    repo: str = Field(
+        pattern=r"^[\w.-]+/[\w.-]+$", max_length=200, description="Repository as owner/name."
+    )
+    paths: list[str] = Field(
+        min_length=1,
+        max_length=MAX_PATHS,
+        description=(
+            f"Changed paths, relative to the repository root, at most {MAX_PATHS}. Output of"
+            " `git diff --name-only` given as one string, a path per line, is split, and names"
+            " git printed in quotes are read as git wrote them."
+        ),
+    )
+    kind: Literal["review"] = Field(
+        default="review", description="What to suggest. 'review' ranks possible reviewers."
+    )
+    pr: int | None = Field(default=None, ge=1, description="Pull request number, once it is open.")
+    summary: str | None = Field(
+        default=None, max_length=300, description="One line on what the change does."
+    )
+    codeowners: str | None = Field(
+        default=None,
+        max_length=200_000,
+        description="Text of the repository's CODEOWNERS file, if it has one.",
+    )
+    policy: str | None = Field(
+        default=None,
+        max_length=20_000,
+        description="Text of .relay/policy.toml, if the repository has one.",
+    )
+    authors: dict[str, int] = Field(
+        default_factory=dict,
+        description="Recent authors of the changed paths: git author email -> number of commits.",
+    )
+    limit: int = Field(default=3, ge=1, le=10, description="How many candidates to return.")
+
+    @field_validator("paths")
+    @classmethod
+    def _check_paths(cls, paths: list[str]) -> list[str]:
+        seen: dict[str, None] = {}
+        for entry in paths:
+            if len(entry) > MAX_PATHS * (MAX_PATH_CHARS + 1):
+                raise ValueError(f"at most {MAX_PATHS} paths of {MAX_PATH_CHARS} characters")
+            # An agent may hand over `git diff --name-only` output whole: one path per line.
+            lines = [line.strip() for line in entry.splitlines()] if entry.strip() else [""]
+            for line in lines:
+                if len(seen) > MAX_PATHS:
+                    break
+                if not line and len(lines) > 1:
+                    continue  # blank lines inside a pasted block
+                path = _git_unquote(line).removeprefix("./").lstrip("/")
+                if not path or len(path) > MAX_PATH_CHARS:
+                    raise ValueError(f"each path must be 1 to {MAX_PATH_CHARS} characters")
+                if any(ord(ch) < 32 or ord(ch) == 127 for ch in path):
+                    raise ValueError("a path cannot contain control characters")
+                seen.setdefault(path)  # a path given twice is one changed file
+        if len(seen) > MAX_PATHS:
+            raise ValueError(f"at most {MAX_PATHS} paths")
+        return list(seen)
+
+    @field_validator("authors")
+    @classmethod
+    def _check_authors(cls, authors: dict[str, int]) -> dict[str, int]:
+        if len(authors) > MAX_AUTHORS:
+            raise ValueError(f"at most {MAX_AUTHORS} authors")
+        for who, commits in authors.items():
+            if not 1 <= len(who) <= MAX_AUTHOR_CHARS:
+                raise ValueError(f"each author must be 1 to {MAX_AUTHOR_CHARS} characters")
+            if not 0 <= commits <= 1_000_000:
+                raise ValueError("commit counts must be between 0 and 1000000")
+        return authors
+
+
+class NeedsReview(BaseModel):
+    value: bool
+    reason: str
+
+
+class ReviewerCandidate(BaseModel):
+    user: str = Field(description="Relay user id.")
+    github_login: str | None = Field(description="Their GitHub login, when Relay knows it.")
+    score: float = Field(description="Ranks candidates against each other; not a probability.")
+    reasons: list[str]
+
+
+class SuggestOutput(ToolOutput):
+    suggestion_id: str | None = Field(
+        description="Pass this to resolve_suggestion. None when the repository's policy turns suggestions off."
+    )
+    needs_review: NeedsReview
+    candidates: list[ReviewerCandidate]
+    unmapped: list[str] = Field(
+        description="Owners and authors that match no Relay user (or more than one)."
+    )
+    request_via: Literal["github", "chat"] = Field(
+        description="Where this repository wants review requests to go."
+    )
+
+
+# ---- resolve_suggestion ---------------------------------------------------------------------
+
+
+class ResolveSuggestionInput(ToolInput):
+    suggestion_id: str = Field(max_length=40)
+    outcome: Literal["accepted", "changed", "declined"]
+    chosen: str | None = Field(
+        default=None,
+        max_length=64,
+        description="User id of the person picked. Required for 'changed'; defaults to the top candidate for 'accepted'.",
+    )
+    reason: Literal["wrong_person", "no_review_needed", "later", "other"] | None = Field(
+        default=None, description="Why it was declined. Required for 'declined'."
+    )
+
+
+class ResolveSuggestionOutput(ToolOutput):
+    event_id: str
+    status: str = Field(description="accepted, changed, or declined, as recorded.")

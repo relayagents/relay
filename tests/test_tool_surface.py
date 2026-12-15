@@ -27,6 +27,8 @@ EXPECTED = {
     "request_approval",
     "decisions",
     "post",
+    "suggest",
+    "resolve_suggestion",
 }
 
 

@@ -24,6 +24,9 @@ class ToolSpec:
     )  # policy key when the tool touches an external system
     positional: tuple[str, ...] = ()  # CLI: fields taken as positional arguments, in order
     render: Callable[[BaseModel], str] | None = None  # CLI: human-readable output
+    # Audit: turn the validated arguments into what ``tool.called`` stores. For tools whose
+    # arguments are bulky or better kept out of the append-only log; redaction still runs after.
+    audit_arguments: Callable[[dict[str, Any]], dict[str, Any]] | None = None
 
     @property
     def title(self) -> str:
