@@ -39,8 +39,8 @@ RELAY_DATABASE_URL=sqlite+aiosqlite:///dev.db uv run alembic upgrade head   # mi
 RELAY_DATABASE_URL=sqlite+aiosqlite:///dev.db RELAY_ENVIRONMENT=test uv run relay serve   # API alone at :8000
 ```
 
-Docker is not required for tests. CI runs the same commands plus the Postgres migration and a
-`docker compose config` check; keep it green.
+Docker is optional for the default suite. CI also runs application tests on migrated PostgreSQL
+with pgvector and a Compose smoke test. See CONTRIBUTING.md to run both locally.
 
 ## How we work
 
