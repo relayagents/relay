@@ -12,6 +12,12 @@ Update this file when you finish or reprioritize something; it is the handoff be
 - Positioning against Slackbot, Claude Tag, and Codex in Slack (ADR-0009). Claude Tag is not
   worth integrating for the lab right now; the laptop coding agent is the path.
 
+## Done (December 2026)
+
+- [Reviewer suggestions](suggestions.md) and the [PR watcher](pr-watcher.md) (ADR-0011 and
+  ADR-0014). Watched PRs inform standups, digests and reviewer ranking. Authors receive a
+  direct message when two PRs touch the same files.
+
 ## Next, in order
 
 1. **Hermes alignment before the first boot** (#24). The Hermes image assumes `hermes chat -q` and
@@ -42,14 +48,6 @@ Update this file when you finish or reprioritize something; it is the handoff be
    Creating a meeting link is a write and goes through the requester's grant and an approval.
 6. **Vendor meeting notes as an ingest source** (#29). Gemini Meet notes (and Slackbot recaps where
    a team has Business+) enter the same extraction path as a transcript.
-
-7. **Overlapping pull requests** ([ADR-0014](adr/0014-communication-suggestions.md), decisions 6
-   and 7). Reviewer suggestions shipped first because the agent can supply everything they need
-   ([suggestions.md](suggestions.md)). Overlap needs Relay to see open pull requests, so it
-   follows the watcher in ADR-0011: the watcher records each pull request's changed paths and
-   tracks drafts, a worker compares paths across open pull requests by different authors, and each
-   author gets one direct message per overlapping pair. Authors of overlapping pull requests then
-   become a third source of reviewer candidates.
 
 ## Known gaps, accepted for now
 

@@ -93,6 +93,9 @@ class Settings(BaseSettings):
     suggest_weight_familiarity: float = Field(
         default=1.0, ge=0, description="Weight of having written recent commits to them."
     )
+    suggest_weight_overlap: float = Field(
+        default=1.0, ge=0, description="Weight of shared paths in other open pull requests."
+    )
     suggest_outcome_prior: float = Field(
         default=5.0,
         gt=0,

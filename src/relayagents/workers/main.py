@@ -7,6 +7,7 @@ from typing import Any
 import structlog
 from arq import cron
 from arq.connections import RedisSettings
+from arq.worker import func
 
 from relayagents.core.config import get_settings
 from relayagents.core.queue import WORKER_QUEUE, job_deserializer, job_serializer
@@ -19,6 +20,7 @@ from relayagents.workers.jobs import (
     requeue_stale_meetings,
     semantic_recall,
 )
+from relayagents.workers.watcher import WatchSettings, poll_repository, schedule_polls
 
 log = structlog.get_logger()
 
@@ -27,6 +29,7 @@ async def startup(ctx: dict[str, Any]) -> None:
     from relayagents.api.app import build_services
 
     settings = get_settings()
+    ctx["watch"] = WatchSettings()
     ctx["services"] = build_services(settings, role="worker")
     log.info(
         "workers.started",
@@ -48,6 +51,7 @@ _settings = get_settings()
 
 class WorkerSettings:
     functions = [
+        func(poll_repository, keep_result=0),
         extract_meeting,
         index_events,
         daily_digest,
@@ -57,6 +61,7 @@ class WorkerSettings:
         requeue_stale_meetings,
     ]
     cron_jobs = [
+        cron(schedule_polls, second=0, run_at_startup=True),
         cron(
             daily_digest,
             hour=_settings.digest_hour_utc,

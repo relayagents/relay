@@ -8,7 +8,7 @@ agent reads it locally and sends its text; Relay parses it here so there is one 
     request_via = "github"  # or "chat"
     ignore = ["*.lock", "docs/"]
 
-    [overlap]               # read once overlap detection lands
+    [overlap]               # watcher reads the default branch
     mode = "dm"             # or "off"
     ignore = []
 
