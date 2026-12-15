@@ -319,3 +319,40 @@ async def test_report_on_an_unknown_item_is_rejected_before_anything_is_logged(
     )
     assert r.status_code == 400 and "item_nope" in r.json()["detail"]
     assert await count() == before
+
+
+async def test_backlog_advances_past_rejected_page_and_wraps(services) -> None:  # type: ignore[no-untyped-def]
+    from unittest.mock import AsyncMock
+
+    from relayagents.core.events import DecisionMade, Event
+    from relayagents.core.store import EventStore
+    from relayagents.workers.jobs import embed_backlog
+
+    async with services.db.session() as session:
+        store = EventStore(session)
+        for i in range(201):
+            await store.append(
+                Event.new(
+                    DecisionMade(decision_id=f"d{i}", statement=f"decision {i}"),
+                    actor=Actor.human("ada"),
+                    source="meeting",
+                )
+            )
+        await session.commit()
+
+    cursor: dict[str, int] = {}
+    redis = AsyncMock()
+    redis.get.side_effect = cursor.get
+    redis.set.side_effect = lambda key, value, **kw: cursor.update({key: value})
+    redis.delete.side_effect = cursor.pop
+    services.embedder = AsyncMock()
+    services.embedder.embed_documents.side_effect = [
+        [None] * 200,
+        [[1.0] * EMBEDDING_DIM],
+        [None] * 200,
+    ]
+    ctx = {"services": services, "redis": redis}
+    assert await embed_backlog(ctx) == 0
+    assert await embed_backlog(ctx) == 1
+    assert await embed_backlog(ctx) == 0
+    assert services.embedder.embed_documents.await_count == 3
