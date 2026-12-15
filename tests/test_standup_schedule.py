@@ -335,3 +335,34 @@ async def test_a_failure_after_the_post_keeps_the_claim(
     monkeypatch.undo()
     assert await run_due_standups(services, now=DAY.replace(hour=9, minute=1)) == []
     assert len([p for p in chat.posts if p["channel"] == "C_TEAM"]) == 1  # type: ignore[attr-defined]
+
+
+async def test_stalled_gather_does_not_block_the_next_tick(
+    services: Services, team, monkeypatch: pytest.MonkeyPatch
+) -> None:  # type: ignore[no-untyped-def]
+    import asyncio
+
+    from relayagents.workers import standup
+
+    await _set(services, "linus", standup_mode="auto", standup_time="09:00")
+    for uid in ("ada", "grace"):
+        await _set(services, uid, standup_mode="off")
+    gather = standup.gather
+    started, resume = asyncio.Event(), asyncio.Event()
+
+    async def stalled(*args: Any, **kwargs: Any) -> Any:
+        if not started.is_set():
+            started.set()
+            await resume.wait()
+        return await gather(*args, **kwargs)
+
+    monkeypatch.setattr(standup, "gather", stalled)
+    first = asyncio.create_task(run_due_standups(services, now=DAY.replace(hour=9)))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=5)
+        second = await run_due_standups(services, now=DAY.replace(hour=9, minute=1))
+    finally:
+        resume.set()
+        result = await first
+    assert second == ["linus"]
+    assert result == []
