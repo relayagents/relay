@@ -178,3 +178,44 @@ async def test_pgvector_cosine_ranking_and_backlog(postgres: Database) -> None:
         assert await store.vector_search(vector(1, 0), limit=1) == hits[:1]
         await store.clear_embeddings()
         assert await store.vector_search(vector(1, 0)) == []
+
+
+async def test_watcher_race_and_replay_on_postgres(postgres: Database, settings) -> None:
+    """Two workers fetching the same window must commit only one pair of notifications."""
+    from relayagents.connectors.slack.chat import RecordingChatApp
+    from relayagents.core.models import UserRow
+    from relayagents.core.protocols import RepositoryChanges
+    from relayagents.tools.context import Services
+    from relayagents.workers.watcher import poll
+    from tests.test_pr_watcher import REPO, START, Host, minute, pull
+
+    chat = RecordingChatApp()
+    services = Services(db=postgres, settings=settings, chat=chat)
+    async with postgres.session() as session:
+        for login in ("ada", "grace"):
+            session.add(UserRow(id=login, display_name=login, github_login=login, created_at=START))
+        await session.commit()
+
+    await poll(services, Host(pull(1, "ada", "x", created=-1)), REPO, now=START)
+    ready = asyncio.Barrier(2)
+
+    class RacingHost(Host):
+        async def changes(self, repo: str, since: datetime | None) -> RepositoryChanges:
+            await ready.wait()
+            return self.batch
+
+    host = RacingHost(pull(2, "grace", "x"))
+    async with asyncio.timeout(15):
+        await asyncio.gather(*(poll(services, host, REPO, now=minute(5)) for _ in range(2)))
+
+    async with postgres.session() as session:
+        store = EventStore(session)
+        assert [e.type for e in await store.query()] == ["pr.opened", "overlap.detected"]
+        await projections.rebuild(session, store)
+        await session.commit()
+    await poll(services, Host(pull(2, "grace", "y")), REPO, now=minute(10))
+    await poll(services, Host(pull(2, "grace", "x")), REPO, now=minute(15))
+    async with postgres.session() as session:
+        assert len(await EventStore(session).query(types=["overlap.detected"])) == 1
+        assert set(await projections.open_pulls(session, REPO)) == {1, 2}
+    assert sorted(message["user_id"] for message in chat.dms) == ["ada", "grace"]
