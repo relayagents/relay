@@ -1,6 +1,6 @@
 """suggestions and suggestion_stats: projections behind reviewer suggestions (ADR-0014)
 
-Revision ID: 0004
+Revision ID: 0004_suggestions
 Revises: 0003
 Create Date: 2026-12-06
 
@@ -13,7 +13,7 @@ from __future__ import annotations
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0004"
+revision = "0004_suggestions"
 down_revision = "0003"
 branch_labels = None
 depends_on = None
