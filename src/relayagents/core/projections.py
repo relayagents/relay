@@ -19,12 +19,17 @@ from relayagents.core.events import (
     ActionItemUpdated,
     DecisionMade,
     Event,
+    OverlapDetected,
+    PullSnapshot,
     SuggestionMade,
     SuggestionResolved,
 )
 from relayagents.core.models import (
     ActionItemRow,
     DecisionRow,
+    OverlapRow,
+    PullCursorRow,
+    PullRequestRow,
     SuggestionRow,
     SuggestionStatRow,
 )
@@ -89,6 +94,18 @@ async def apply(session: AsyncSession, event: Event) -> None:
             old = await session.get(DecisionRow, p.supersedes)
             if old is not None:
                 old.superseded_by = p.decision_id
+    elif isinstance(p, PullSnapshot):
+        await session.merge(
+            PullRequestRow(
+                repo=p.repo,
+                number=p.number,
+                is_open=p.closed_at is None,
+                snapshot=p.model_dump(mode="json", exclude={"type"}),
+                last_event_id=event.id,
+            )
+        )
+    elif isinstance(p, OverlapDetected):
+        session.add(OverlapRow(repo=p.repo, first=p.first, second=p.second, event_id=event.id))
     elif isinstance(p, SuggestionMade):
         if await session.get(SuggestionRow, p.suggestion_id) is None:
             session.add(
@@ -178,6 +195,8 @@ async def _count(
 async def rebuild(session: AsyncSession, store: EventStore) -> int:
     await session.execute(delete(ActionItemRow))
     await session.execute(delete(DecisionRow))
+    await session.execute(delete(OverlapRow))
+    await session.execute(delete(PullRequestRow))
     await session.execute(delete(SuggestionRow))
     await session.execute(delete(SuggestionStatRow))
     n = 0
@@ -261,3 +280,26 @@ async def suggestion_stats(
 
 def utcnow() -> datetime:
     return datetime.now(UTC)
+
+
+async def open_pulls(
+    session: AsyncSession, repo: str, *, fresh_at: datetime | None = None
+) -> dict[int, PullSnapshot]:
+    """Open PRs, including the silent baseline until each PR first changes."""
+    cursor = await session.get(PullCursorRow, repo)
+    if fresh_at and (cursor is None or cursor.fresh_until < fresh_at):
+        return {}
+    pulls = (
+        {int(k): PullSnapshot.model_validate(v) for k, v in cursor.baseline.items()}
+        if cursor
+        else {}
+    )
+    rows = await session.scalars(
+        select(PullRequestRow.snapshot).where(
+            PullRequestRow.repo == repo, PullRequestRow.is_open.is_(True)
+        )
+    )
+    for data in rows:
+        pull = PullSnapshot.model_validate(data)
+        pulls[pull.number] = pull
+    return pulls
