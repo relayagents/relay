@@ -34,8 +34,10 @@ jobs:
         with:
           python-version: "3.12"
       - run: uv sync --frozen
-      - name: migrations apply on Postgres + pgvector
-        run: RELAY_DATABASE_URL=postgresql+asyncpg://relay:relay@localhost:5432/relay uv run alembic upgrade head
+      - name: Test transactions, approvals, replay and pgvector on migrated databases
+        env:
+          RELAY_TEST_POSTGRES_URL: postgresql+asyncpg://relay:relay@localhost:5432/relay
+        run: uv run --frozen pytest -q tests/test_postgres.py
 
   images:
     runs-on: ubuntu-latest
@@ -48,6 +50,7 @@ jobs:
           context: .
           file: deploy/docker/relay/Dockerfile
           push: false
+          load: true
           tags: ghcr.io/relayagents/relay:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
@@ -75,3 +78,6 @@ jobs:
           docker compose config -q
           # workspace-mcp sits behind the opt-in profile, so check the file with it switched on too
           COMPOSE_PROFILES=workspace docker compose config -q
+      - name: Smoke test transcript extraction and approval
+        timeout-minutes: 8
+        run: scripts/compose-smoke.sh ghcr.io/relayagents/relay:ci
