@@ -302,6 +302,9 @@ async def run_due_standups(services: Services, *, now: datetime | None = None) -
             async with services.db.session() as session:
                 if await scheduled_today(session, user.id, local):
                     continue
+                # Gathering is read-only. A stalled or terminated worker must not reserve
+                # the day before it has a draft ready to deliver.
+                draft = await gather(session, user.id, now=now)
             if not await claim_standup(services, user.id, local, now):
                 continue  # an overlapping tick already has this user's standup for today
             posted = False
@@ -311,8 +314,6 @@ async def run_due_standups(services: Services, *, now: datetime | None = None) -
                 posted = True
 
             try:
-                async with services.db.session() as session:
-                    draft = await gather(session, user.id, now=now)
                 await submit(services, draft, actor=SCHEDULER, now=now, on_posted=mark_posted)
             except BaseException:
                 if posted:
