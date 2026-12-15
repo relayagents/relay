@@ -1,9 +1,8 @@
 """SQLAlchemy tables.
 
-``events`` is the log. ``action_items``, ``decisions``, ``suggestions``, and ``suggestion_stats``
-are projections (rebuildable). The
-rest is operational state that is not derivable from events (credentials, agent registry,
-delivery bookkeeping).
+``events`` is the log. ``action_items``, ``decisions``, ``suggestions``, ``suggestion_stats``,
+``pull_requests`` and ``pr_overlaps`` are projections (rebuildable). The rest is operational state
+that is not derivable from events (credentials, agent registry, delivery bookkeeping).
 """
 
 from __future__ import annotations
@@ -266,3 +265,43 @@ class SuggestionStatRow(Base):
     requester: Mapped[str] = mapped_column(String(64), primary_key=True)
     accepted: Mapped[int] = mapped_column(Integer, default=0)
     rejected: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class PullCursorRow(Base):
+    """Initial observations have no events. Keep them until a change replaces each one."""
+
+    __tablename__ = "pr_cursors"
+    repo: Mapped[str] = mapped_column(String(160), primary_key=True)
+    started_at: Mapped[datetime] = mapped_column(TZDateTime)
+    checked_at: Mapped[datetime] = mapped_column(TZDateTime)
+    fresh_until: Mapped[datetime] = mapped_column(TZDateTime)
+    baseline: Mapped[dict[str, Any]] = mapped_column(JSON)
+
+
+class PullRequestRow(Base):
+    __tablename__ = "pull_requests"
+    repo: Mapped[str] = mapped_column(String(160), primary_key=True)
+    number: Mapped[int] = mapped_column(Integer, primary_key=True)
+    is_open: Mapped[bool] = mapped_column(Boolean)
+    snapshot: Mapped[dict[str, Any]] = mapped_column(JSON)
+    last_event_id: Mapped[str] = mapped_column(String(40))
+
+    __table_args__ = (Index("ix_pull_requests_open", "repo", "is_open"),)
+
+
+class PendingOverlapRow(Base):
+    """Operational delivery state. Replaying team memory must never enqueue messages."""
+
+    __tablename__ = "pending_overlaps"
+    repo: Mapped[str] = mapped_column(String(160), primary_key=True)
+    own: Mapped[int] = mapped_column(Integer, primary_key=True)
+    other: Mapped[int] = mapped_column(Integer, primary_key=True)
+    recipient: Mapped[str] = mapped_column(String(64))
+
+
+class OverlapRow(Base):
+    __tablename__ = "pr_overlaps"
+    repo: Mapped[str] = mapped_column(String(160), primary_key=True)
+    first: Mapped[int] = mapped_column(Integer, primary_key=True)
+    second: Mapped[int] = mapped_column(Integer, primary_key=True)
+    event_id: Mapped[str] = mapped_column(String(40))

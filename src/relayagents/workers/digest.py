@@ -13,6 +13,7 @@ from relayagents.core.events import (
     DigestPosted,
     Event,
     Provenance,
+    PullMerged,
     QuestionOpened,
     ReportPosted,
     StandupPosted,
@@ -20,7 +21,7 @@ from relayagents.core.events import (
 from relayagents.core.indexing import index_later
 from relayagents.core.store import EventStore
 from relayagents.tools.context import Services
-from relayagents.workers.standup import reports_closed_as_done
+from relayagents.workers.standup import pull_line, reports_closed_as_done, superseded_openings
 
 DIGEST_ACTOR = Actor.system("relay.digest")
 
@@ -30,12 +31,16 @@ def build_digest(
 ) -> DigestPosted:
     shipped, in_progress, blockers, needed, cited = [], [], [], [], []
     closed_reports = reports_closed_as_done(events)  # already under Shipped, as their closure
-    shown: set[str] = set()  # events that produced a line of their own
+    shown: set[str] = superseded_openings(events)  # omit obsolete Doing lines too
     standups: list[StandupPosted] = []
     for e in events:
         p = e.payload
         if isinstance(p, ActionItemClosed) and p.resolution == "done":
             shipped.append(f"{p.note or p.item_id} ({e.actor.user_id})")
+            shown.add(e.id)
+        elif isinstance(p, PullMerged) and not p.draft:
+            author = p.author if e.actor.kind == "system" else e.actor.user_id
+            shipped.append(f"{pull_line(p)} ({author})")
             shown.add(e.id)
         elif isinstance(p, ReportPosted):
             if e.id not in closed_reports:

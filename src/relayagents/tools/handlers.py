@@ -7,6 +7,7 @@ import asyncio
 import contextlib
 import re
 from datetime import UTC, datetime
+from typing import cast
 
 import structlog
 from sqlalchemy import select
@@ -23,6 +24,7 @@ from relayagents.core.events import (
     Provenance,
     QuestionOpened,
     ReportPosted,
+    Source,
     SuggestionCandidate,
     SuggestionMade,
     SuggestionResolved,
@@ -38,6 +40,7 @@ from relayagents.core.projections import (
     apply_resolution,
     list_decisions,
     list_items,
+    open_pulls,
     suggestion_stats,
 )
 from relayagents.core.protocols import MemoryHit
@@ -54,6 +57,7 @@ from relayagents.core.suggestions import (
 from relayagents.tools.context import ToolContext
 from relayagents.tools.schemas import (
     ActionItem,
+    ApprovalStatus,
     AskInput,
     AskOutput,
     Decision,
@@ -216,8 +220,8 @@ async def report(ctx: ToolContext, inp: ReportInput) -> ReportOutput:
     return ReportOutput(event_id=ev.id, closed_item_id=closed)
 
 
-def _source_for(ctx: ToolContext):  # type: ignore[no-untyped-def]
-    return {"mcp": "api", "rest": "api", "cli": "cli", "internal": "api"}[ctx.transport]
+def _source_for(ctx: ToolContext) -> Source:
+    return "cli" if ctx.transport == "cli" else "api"
 
 
 # ---- ask ------------------------------------------------------------------------------------
@@ -314,7 +318,7 @@ async def request_approval(ctx: ToolContext, inp: RequestApprovalInput) -> Reque
         )
     return RequestApprovalOutput(
         approval_id=approval_id,
-        status=row.status,
+        status=cast(ApprovalStatus, row.status),
         edited_action=row.edited_action,
         requested_of=row.requested_of,
         notified=notified,
@@ -478,7 +482,21 @@ async def suggest(ctx: ToolContext, inp: SuggestInput) -> SuggestOutput:
         if scored_paths:
             needs = NeedsReview(value=True, reason="changed files outside the ignore list")
             identities = {o for found in owners.values() for o in found} | set(inp.authors)
-            mapped, unmapped = await resolve_identities(session, identities)
+            shared: dict[str, set[str]] = {}
+            if ctx.settings.suggest_weight_overlap:
+                for pull in (
+                    await open_pulls(session, inp.repo.lower(), fresh_at=datetime.now(UTC))
+                ).values():
+                    if pull.number == inp.pr:
+                        continue
+                    common = owners.keys() & pull.paths
+                    if common:
+                        shared.setdefault("@" + pull.author, set()).update(common)
+            mapped, unmapped = await resolve_identities(session, identities | shared.keys())
+            overlap_by_user: dict[str, set[str]] = {}
+            for author, paths in shared.items():
+                if author in mapped:
+                    overlap_by_user.setdefault(mapped[author], set()).update(paths)
             commits: dict[str, int] = {}
             for who, count in inp.authors.items():
                 if who in mapped:
@@ -494,6 +512,8 @@ async def suggest(ctx: ToolContext, inp: SuggestInput) -> SuggestOutput:
                     session, inp.kind, cap=ctx.settings.suggest_outcome_cap
                 ),
                 requester=ctx.user_id,
+                overlap_by_user=overlap_by_user,
+                w_overlap=ctx.settings.suggest_weight_overlap,
                 w_ownership=ctx.settings.suggest_weight_ownership,
                 w_familiarity=ctx.settings.suggest_weight_familiarity,
                 prior=ctx.settings.suggest_outcome_prior,

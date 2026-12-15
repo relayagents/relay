@@ -5,8 +5,8 @@ lets it ask Relay who should review, and `resolve_suggestion` tells Relay what t
 did. Relay answers with ranked teammates and the reasons for each; it sends nothing to anyone, and
 the person decides. Why it works this way: [ADR-0014](adr/0014-communication-suggestions.md).
 
-Only `kind = "review"` exists today. Overlapping pull requests, and the watcher they need, come
-next ([roadmap](roadmap.md)).
+Only `kind = "review"` exists today. The optional [PR watcher](pr-watcher.md) adds authors of
+overlapping pull requests to the ranking and separately alerts authors to shared files.
 
 ## The flow
 
@@ -66,14 +66,16 @@ for the same file: the last matching pattern wins, and a pattern with no owners 
 
 ## How candidates are ranked
 
-A candidate is anyone who owns a changed file or wrote recent commits to one, except the person
-asking. For each:
+A candidate owns a changed file, wrote recent commits to one, or has another open PR touching
+one in the same repository. The person asking is excluded. Each shared path counts once per
+author, even across multiple PRs. The PR named in the request never counts toward overlap.
 
 ```
 ownership   = files they own / changed files
 familiarity = their commits / all commits in `authors`
+overlap     = distinct shared files / changed files
 factor      = (accepted + prior) / (accepted + rejected + prior)
-score       = (w_ownership × ownership + w_familiarity × familiarity) × factor
+score       = (w_ownership × ownership + w_familiarity × familiarity + w_overlap × overlap) × factor
 ```
 
 Files on the ignore list are left out of the count. `factor` is 1 for someone with no history and
@@ -89,6 +91,7 @@ by declining them over and over. With the defaults, one teammate can at most hal
 |---|---|---|
 | `RELAY_SUGGEST_WEIGHT_OWNERSHIP` | `1.0` | weight of owning the changed files |
 | `RELAY_SUGGEST_WEIGHT_FAMILIARITY` | `1.0` | weight of recent commits to them |
+| `RELAY_SUGGEST_WEIGHT_OVERLAP` | `1.0` | weight of shared paths in open PRs, zero disables this signal |
 | `RELAY_SUGGEST_OUTCOME_PRIOR` | `5.0` | higher means past outcomes matter less |
 | `RELAY_SUGGEST_OUTCOME_CAP` | `5` | the most one teammate's outcomes count for or against one person |
 
@@ -129,7 +132,7 @@ mode = "suggest"        # "off" stops review suggestions for this repository
 request_via = "github"  # or "chat": where a review request should go
 ignore = []             # patterns for files that never need a reviewer, e.g. ["*.lock", "docs/"]
 
-[overlap]               # not used yet; read once overlap detection lands
+[overlap]               # watcher reads the default branch
 mode = "dm"             # or "off"
 ignore = []
 ```
@@ -139,7 +142,7 @@ a misspelled `mode` must not leave suggestions switched on.
 
 ## What to keep in mind
 
-- **The inputs are the agent's word.** Relay reads nothing from GitHub here. The paths, the
+- **The agent supplies the change.** Only the overlap signal comes from the watcher. The paths, the
   CODEOWNERS text, and the authors are whatever the calling agent sent.
 - **Identity is self-declared.** A member is matched by the GitHub login and email on their Relay
   user, which each person sets and nothing verifies yet (#27), and git author emails can be

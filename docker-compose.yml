@@ -19,6 +19,7 @@ x-relay-env: &relay-env
   RELAY_SANDBOX_IMAGE: ${RELAY_SANDBOX_IMAGE:-ghcr.io/relayagents/relay-sandbox:latest}
   RELAY_SUGGEST_WEIGHT_OWNERSHIP: ${RELAY_SUGGEST_WEIGHT_OWNERSHIP:-1.0}     # reviewer ranking (docs/suggestions.md)
   RELAY_SUGGEST_WEIGHT_FAMILIARITY: ${RELAY_SUGGEST_WEIGHT_FAMILIARITY:-1.0}
+  RELAY_SUGGEST_WEIGHT_OVERLAP: ${RELAY_SUGGEST_WEIGHT_OVERLAP:-1.0}
   RELAY_SUGGEST_OUTCOME_PRIOR: ${RELAY_SUGGEST_OUTCOME_PRIOR:-5.0}
   RELAY_SUGGEST_OUTCOME_CAP: ${RELAY_SUGGEST_OUTCOME_CAP:-5}
 
@@ -102,6 +103,9 @@ services:
     command: ["workers"]
     environment:
       <<: [*relay-env, *team-keys]
+      RELAY_GITHUB_REPOSITORIES: ${RELAY_GITHUB_REPOSITORIES:-}
+      RELAY_GITHUB_WATCH_TOKEN: ${RELAY_GITHUB_WATCH_TOKEN:-}
+      RELAY_GITHUB_INTERVAL_MINUTES: ${RELAY_GITHUB_INTERVAL_MINUTES:-5}
     volumes:
       - relaydata:/var/lib/relay
       - graphdata:/var/lib/relay/graph     # only used when RELAY_MEMORY_BACKEND=graphiti-kuzu

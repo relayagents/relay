@@ -126,11 +126,14 @@ def score_reviewers(
     w_ownership: float,
     w_familiarity: float,
     prior: float,
+    overlap_by_user: Mapping[str, set[str]] | None = None,
+    w_overlap: float = 1.0,
 ) -> list[Scored]:
     """Rank possible reviewers, best first, each with the reasons in plain words.
 
     ``ownership`` is the share of the changed files a person owns; ``familiarity`` is their share
     of the recent commits to those files (``total_commits`` counts every author, mapped or not).
+    Overlap is the share touched by that person's other open PRs, counting each path once.
     Their sum, weighted, is scaled by how often the person's earlier suggestions were taken up:
     ``(accepted + prior) / (accepted + rejected + prior)``, which is 1 with no history and falls
     slowly, so a few declines do not bury anyone. The requester is never a candidate.
@@ -141,16 +144,22 @@ def score_reviewers(
             owned[user] = owned.get(user, 0) + 1
 
     scored: list[Scored] = []
-    for user in set(owned) | set(commits_by_user):
+    overlaps = overlap_by_user or {}
+    for user in set(owned) | set(commits_by_user) | set(overlaps):
         if user == requester:
             continue
         n_owned = owned.get(user, 0)
         commits = commits_by_user.get(user, 0)
         ownership = n_owned / len(paths) if paths else 0.0
         familiarity = commits / total_commits if total_commits > 0 else 0.0
+        shared = len(overlaps.get(user, set()))
+        overlap = shared / len(paths) if paths else 0.0
         accepted, rejected = stats.get(user, (0, 0))
         factor = (accepted + prior) / (accepted + rejected + prior)
-        score = round((w_ownership * ownership + w_familiarity * familiarity) * factor, 3)
+        score = round(
+            (w_ownership * ownership + w_familiarity * familiarity + w_overlap * overlap) * factor,
+            3,
+        )
         if score <= 0:
             continue
         reasons: list[str] = []
@@ -158,6 +167,8 @@ def score_reviewers(
             reasons.append(f"code owner of {n_owned} of {len(paths)} changed files")
         if commits and total_commits > 0:
             reasons.append(f"wrote {commits} of the last {total_commits} commits to these files")
+        if shared:
+            reasons.append(f"open pull requests touch {shared} of {len(paths)} changed files")
         if accepted + rejected:
             reasons.append(
                 f"earlier suggestions accepted {accepted} of {accepted + rejected} times"

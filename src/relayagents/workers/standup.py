@@ -14,6 +14,7 @@ from __future__ import annotations
 import contextlib
 import json
 from datetime import UTC, datetime, timedelta
+from html import escape
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -26,6 +27,9 @@ from relayagents.core.events import (
     Actor,
     Event,
     Provenance,
+    PullMerged,
+    PullOpened,
+    PullSnapshot,
     ReportPosted,
     StandupPosted,
 )
@@ -75,6 +79,27 @@ def reports_closed_as_done(events: list[Event]) -> set[str]:
     return out
 
 
+def pull_line(p: PullSnapshot) -> str:
+    title = escape(" ".join(p.title.split())[:200], quote=False)
+    return f"{p.repo}#{p.number} {title}"
+
+
+def superseded_openings(events: list[Event]) -> set[str]:
+    """An opening stops being Doing on close, merge, conversion to draft or reopen."""
+    doing: dict[tuple[str, int], str] = {}
+    superseded = set()
+    for event in events:
+        p = event.payload
+        if not isinstance(p, PullSnapshot):
+            continue
+        key = p.repo, p.number
+        if (p.draft or p.closed_at or isinstance(p, PullOpened)) and key in doing:
+            superseded.add(doing.pop(key))
+        if isinstance(p, PullOpened) and not p.draft:
+            doing[key] = event.id
+    return superseded
+
+
 async def gather(
     session: AsyncSession, user_id: str, *, hours: int = 24, now: datetime | None = None
 ) -> StandupDraft:
@@ -85,10 +110,20 @@ async def gather(
     )
     draft = StandupDraft(user_id=user_id)
     closed_reports = reports_closed_as_done(events)
+    superseded = superseded_openings(events)
     for e in events:
         p = e.payload
         if isinstance(p, ActionItemClosed) and p.resolution == "done":
             draft.done.append(f"{p.note or 'closed ' + p.item_id} [{e.id}]")
+        elif isinstance(p, PullMerged) and not p.draft and e.actor == Actor.human(user_id):
+            draft.done.append(f"{pull_line(p)} [{e.id}]")
+        elif (
+            isinstance(p, PullOpened)
+            and not p.draft
+            and e.id not in superseded
+            and e.actor == Actor.human(user_id)
+        ):
+            draft.doing.append(f"{pull_line(p)} [{e.id}]")
         elif isinstance(p, ReportPosted):
             if e.id in closed_reports:
                 continue

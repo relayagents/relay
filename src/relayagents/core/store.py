@@ -5,9 +5,9 @@ from __future__ import annotations
 import re
 from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, cast
 
-from sqlalchemy import func, select
+from sqlalchemy import Table, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from relayagents.core.events import Event
@@ -29,7 +29,7 @@ _TEXT_FIELDS = (
 # Bookkeeping, not team memory: these never enter keyword search or get an embedding. A
 # suggestion's one-line summary would otherwise crowd reports and decisions out of `recall` on
 # every pull request, and cost an embedding call each time.
-_UNINDEXED_TYPES = frozenset({"suggestion.made", "suggestion.resolved"})
+_UNINDEXED_TYPES = frozenset({"suggestion.made", "suggestion.resolved", "pr.updated"})
 
 
 def flatten_text(event: Event) -> str:
@@ -234,7 +234,7 @@ class EventStore:
             return
         from sqlalchemy import bindparam, update
 
-        table = EventRow.__table__
+        table = cast(Table, EventRow.__table__)
         stmt = (
             update(table)
             .where(table.c.id == bindparam("event_id"))

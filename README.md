@@ -48,6 +48,12 @@ One Slack app per workspace, over Socket Mode, so the node needs no public URL (
 5. Put the three in `.env` and run `docker compose up -d`. `relay-api` logs `slack.socket_mode.connected`.
 6. Each person links their Slack account, so approvals and DMs reach them: in Slack, **Profile → ⋮ → Copy member ID**, then `relay me --slack-user-id U...` (or `--slack-user-id` on `scripts/add-user.sh`).
 
+### Watch GitHub pull requests (optional)
+
+[Enable the PR watcher](docs/pr-watcher.md) to DM authors when their PRs touch the same files,
+include PRs in standups and digests, and suggest reviewers who are working on related changes.
+Polling is off by default. Only workers need a read-only GitHub token.
+
 ## How it fits together
 
 ```mermaid
@@ -71,7 +77,8 @@ flowchart LR
   end
   GPU["relay-ingest (WhisperX)<br/>GPU box on the tailnet, or CPU fallback"]
   SLACK["Slack (one app)"]
-  GH["GitHub (gh, user tokens)"]
+  GH["GitHub"]
+  W -->|optional read-only polling| GH
 
   CLI -->|bearer token| CADDY --> API
   CC -->|MCP| CADDY
@@ -134,7 +141,7 @@ The same eleven operations exist as MCP tools, `relay` subcommands, and `POST /v
 | `request_approval <action>` | open an approval; blocks until the human resolves it in Slack |
 | `decisions --topic` | decisions with dates and superseded-by links |
 | `post <text>` | post to Slack via Relay's app with "posted by X's agent" attribution |
-| `suggest <repo> --paths ...` | who should review a pull request: ranked teammates with reasons, from CODEOWNERS and recent authors; nothing is sent ([suggestions](docs/suggestions.md)) |
+| `suggest <repo> --paths ...` | who should review a pull request: ranked teammates with reasons, from CODEOWNERS, recent authors and overlapping PRs; nothing is sent ([suggestions](docs/suggestions.md)) |
 | `resolve_suggestion <id> <outcome>` | record what the human did with a suggestion (accepted, changed, declined), which tunes later rankings |
 
 ## Principles

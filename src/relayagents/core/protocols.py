@@ -235,6 +235,33 @@ class ChatApp(Protocol):
     ) -> None: ...
 
 
+class PullRequest(BaseModel):
+    """A single observation, including drafts. Paths are sorted, unique and repository-relative."""
+
+    number: int
+    author: str
+    title: str
+    draft: bool
+    paths: list[str]
+    created_at: datetime
+    updated_at: datetime
+    closed_at: datetime | None = None
+    merged_at: datetime | None = None
+    closed_by: str | None = None
+
+
+class RepositoryChanges(BaseModel):
+    pulls: list[PullRequest]
+    policy: str | None = None
+
+
+@runtime_checkable
+class CodeHost(Protocol):
+    async def changes(self, repo: str, since: datetime | None) -> RepositoryChanges:
+        """Initially all open PRs, then changes since the cursor, plus default-branch policy."""
+        ...
+
+
 @runtime_checkable
 class IssueTracker(Protocol):
     async def create_issue(
