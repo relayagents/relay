@@ -1,0 +1,14 @@
+# Only the API, workers, PostgreSQL and Redis run. Probe via docker compose exec.
+services:
+  postgres:
+    ports: !reset []
+  redis:
+    ports: !reset []
+  relay-api:
+    restart: "no"
+  relay-workers:
+    restart: "no"
+
+networks:
+  default:
+    internal: true
