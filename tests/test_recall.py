@@ -137,8 +137,10 @@ async def test_embedder_accepts_the_configured_width() -> None:
 def test_make_embedder_uses_the_configured_width(monkeypatch) -> None:  # type: ignore[no-untyped-def]
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test")  # building the client makes no request
     settings = Settings(
-        embedding_model="openai:text-embedding-3-small", embedding_dim=1024, _env_file=None
-    )  # type: ignore[call-arg]
+        embedding_model="openai:text-embedding-3-small",
+        embedding_dim=1024,
+        _env_file=None,  # type: ignore[call-arg]
+    )
     emb = make_embedder(settings)
     assert emb is not None and emb.dim == 1024
 
