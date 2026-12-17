@@ -17,7 +17,6 @@ jobs:
           - { name: relay-ingest, file: deploy/docker/ingest/Dockerfile }
           # The GPU image docker-compose.gpu.yml pulls: relay-ingest:cuda and relay-ingest:<tag>-cuda.
           - { name: relay-ingest, file: deploy/docker/ingest/Dockerfile, variant: cuda, build_args: TORCH_VARIANT=cu128 }
-          - { name: relay-hermes, file: deploy/docker/hermes/Dockerfile }
           - { name: relay-sandbox, file: deploy/docker/sandbox/Dockerfile }
     steps:
       - uses: actions/checkout@v4
