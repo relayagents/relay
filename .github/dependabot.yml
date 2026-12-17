@@ -1,0 +1,45 @@
+# Weekly dependency updates. Dependabot opens PRs; CI (tests, lint, types, migrations, image
+# builds) decides whether they are safe; a maintainer merges. See CONTRIBUTING.md.
+# review.yml skips Dependabot's PRs like fork PRs, so the advisory reviewer never reads upstream
+# text with its key in reach; the maintainer review is the gate.
+version: 2
+updates:
+  - package-ecosystem: "uv"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "09:00"
+      timezone: "America/New_York"
+    # Wait a week before proposing a brand-new release: most bad or malicious releases are
+    # pulled within days. Security updates ignore this and arrive at once.
+    cooldown:
+      default-days: 7
+    groups:
+      # Minor and patch bumps arrive as one PR; each major bump gets its own, so a breaking
+      # change can be read and reverted on its own.
+      python-minor-and-patch:
+        update-types: ["minor", "patch"]
+    commit-message:
+      prefix: "chore(deps)"
+    labels: ["dependencies"]
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "09:00"
+      timezone: "America/New_York"
+    cooldown:
+      default-days: 7
+    # The outerloop reviewer runs with the OpenAI key, and review.yml pins its version twice
+    # (`uses: ...@<tag>` and `reviewer_ref`). Bump it by hand, both together, never by bot.
+    ignore:
+      - dependency-name: "outerloop-science/outerloop*"
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: "ci(deps)"
+    labels: ["dependencies"]
