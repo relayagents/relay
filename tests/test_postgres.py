@@ -21,6 +21,7 @@ from relayagents.core.events import (
     ActionItemClosed,
     ActionItemCreated,
     Actor,
+    ApprovalDecision,
     Event,
     Provenance,
     ReportPosted,
@@ -131,7 +132,7 @@ async def test_two_approval_resolvers_have_one_winner(postgres: Database) -> Non
 
     ready = asyncio.Barrier(2)
 
-    async def resolve(decision: str) -> tuple[str, bool]:
+    async def resolve(decision: ApprovalDecision) -> tuple[str, bool]:
         async with postgres.session() as session:
             # Retain both pending rows so each contender enters the conditional UPDATE.
             pending = await session.get(ApprovalRow, request.id)
