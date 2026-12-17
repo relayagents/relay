@@ -194,10 +194,12 @@ def test_ask_render_says_when_nobody_was_told() -> None:
     from relayagents.tools.schemas import AskOutput
 
     (spec,) = [t for t in TOOLS if t.name == "ask"]
+    render = spec.render
+    assert render is not None
     out = AskOutput(thread_id="thr_1", question_id="q_1", state="human_only", notified=False)
-    assert "not delivered" in spec.render(out) and "told the person" not in spec.render(out)
+    assert "not delivered" in render(out) and "told the person" not in render(out)
     out = AskOutput(thread_id="thr_1", question_id="q_1", state="human_only", notified=True)
-    assert "told the person in Slack" in spec.render(out)
+    assert "told the person in Slack" in render(out)
 
 
 async def test_the_most_recently_seen_agent_gets_the_task(client: httpx.AsyncClient, team) -> None:  # type: ignore[no-untyped-def]
