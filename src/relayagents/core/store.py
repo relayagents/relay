@@ -240,21 +240,22 @@ class EventStore:
         )
         await self.session.execute(stmt, [{"event_id": i, "vec": v} for i, v in pairs])
 
-    async def unembedded(self, types: Sequence[str], *, limit: int = 200) -> list[Event]:
-        """Events of the given types that have no vector yet (backlog sweep)."""
+    async def unembedded_page(
+        self, types: Sequence[str], *, before_seq: int | None = None, limit: int = 200
+    ) -> tuple[list[Event], int | None]:
+        """Return missing vectors' events and the exclusive cursor for the next page."""
+        stmt = select(EventRow).where(
+            EventRow.type.in_(list(types)),
+            EventRow.embedding.is_(None),
+            EventRow.text_index != "",
+        )
+        if before_seq is not None:
+            stmt = stmt.where(EventRow.seq < before_seq)
         rows = (
-            await self.session.scalars(
-                select(EventRow)
-                .where(
-                    EventRow.type.in_(list(types)),
-                    EventRow.embedding.is_(None),
-                    EventRow.text_index != "",
-                )
-                .order_by(EventRow.seq.desc())
-                .limit(limit)
-            )
+            await self.session.scalars(stmt.order_by(EventRow.seq.desc()).limit(limit + 1))
         ).all()
-        return [row_to_event(r) for r in rows]
+        cursor = rows[limit - 1].seq if len(rows) > limit else None
+        return [row_to_event(r) for r in rows[:limit]], cursor
 
     async def clear_embeddings(self) -> None:
         from sqlalchemy import update
