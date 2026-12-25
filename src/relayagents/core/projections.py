@@ -7,6 +7,7 @@ replays. Projections must be pure functions of the log so that ``relay replay`` 
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import NamedTuple
 
 from sqlalchemy import delete, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,11 +16,12 @@ from relayagents.core.events import (
     ActionItemClosed,
     ActionItemCreated,
     ActionItemUpdated,
+    Actor,
     DecisionMade,
     Event,
 )
 from relayagents.core.models import ActionItemRow, DecisionRow, EventRow, MeetingRow, UserRow
-from relayagents.core.store import EventStore
+from relayagents.core.store import EventStore, row_to_event
 
 
 async def apply(session: AsyncSession, event: Event) -> None:
@@ -144,23 +146,32 @@ async def list_decisions(
     return list((await session.scalars(stmt)).all())
 
 
-async def decision_meetings(
+class DecisionSource(NamedTuple):
+    """Where a decision came from: the caller who published it, or else a meeting."""
+
+    publisher: Actor | None = None
+    meeting_id: str | None = None
+    meeting_title: str | None = None  # None too if the meeting row is gone
+
+
+async def decision_sources(
     session: AsyncSession, source_event_ids: list[str]
-) -> dict[str, tuple[str, str | None]]:
-    """For each decision event extracted from a meeting: ``(meeting_id, meeting title)``.
-    Decisions a caller published are absent. The title is None if the meeting row is gone."""
-    if not source_event_ids:
-        return {}
+) -> dict[str, DecisionSource]:
+    """The source of each of these decision events."""
     stmt = (
-        select(EventRow.id, EventRow.thread_id, MeetingRow.title)
+        select(EventRow, MeetingRow.title)
         .outerjoin(MeetingRow, MeetingRow.id == EventRow.thread_id)
-        .where(
-            EventRow.id.in_(source_event_ids),
-            EventRow.source == "meeting",
-            EventRow.thread_id.isnot(None),
-        )
+        .where(EventRow.id.in_(source_event_ids))
     )
-    return {eid: (mid, title) for eid, mid, title in (await session.execute(stmt)).all()}
+    out = {}
+    for row, title in (await session.execute(stmt)).all():
+        event = row_to_event(row)
+        out[event.id] = (
+            DecisionSource(meeting_id=event.thread_id, meeting_title=title)
+            if event.source == "meeting"
+            else DecisionSource(publisher=event.actor)
+        )
+    return out
 
 
 async def distinct_topics(session: AsyncSession, *, limit: int = 500) -> list[str]:

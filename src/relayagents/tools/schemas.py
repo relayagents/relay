@@ -192,7 +192,7 @@ class Decision(BaseModel):
     rationale: str | None = None
     attribution: str = Field(
         description="Who the decision belongs to, ready to show: 'Team decision in meeting \"Weekly sync\"' "
-        "for a meeting's decision, else the named deciders or 'Team decision'."
+        "for a meeting's decision, else 'Decided by ada' or 'Published by ada.claude-code'."
     )
     meeting_id: str | None = Field(
         default=None, description="Meeting the decision was made in; None if a caller published it."
@@ -200,8 +200,8 @@ class Decision(BaseModel):
     meeting_title: str | None = None
     decided_by: list[str] = Field(
         default_factory=list,
-        description="Deciders a caller named when publishing. Always empty for a meeting's "
-        "decision: that is the team's, not one speaker's.",
+        description="The publisher, if they named themselves as the decider. Always empty for a "
+        "meeting's decision: that is the team's, not one speaker's.",
     )
     decided_at: datetime
     supersedes: str | None = None

@@ -28,8 +28,14 @@ from relayagents.core.ids import new_id
 from relayagents.core.indexing import index_later
 from relayagents.core.models import ActionItemRow, DecisionRow, UserRow
 from relayagents.core.permissions import is_forbidden, may_change_item, policy_for
+from relayagents.core.projections import (
+    DecisionSource,
+    decision_sources,
+    item_owner,
+    list_decisions,
+    list_items,
+)
 from relayagents.core.projections import apply as project
-from relayagents.core.projections import decision_meetings, item_owner, list_decisions, list_items
 from relayagents.core.protocols import MemoryHit
 from relayagents.core.redact import redact
 from relayagents.core.store import EventStore, parse_since
@@ -332,36 +338,40 @@ async def decisions(ctx: ToolContext, inp: DecisionsInput) -> DecisionsOutput:
         rows = await list_decisions(
             session, topic=inp.topic, since=parse_since(inp.since), limit=inp.limit
         )
-        meetings = await decision_meetings(session, [r.source_event_id for r in rows])
-    return DecisionsOutput(decisions=[_decision(r, meetings.get(r.source_event_id)) for r in rows])
+        sources = await decision_sources(session, [r.source_event_id for r in rows])
+    return DecisionsOutput(decisions=[_decision(r, sources[r.source_event_id]) for r in rows])
 
 
 def _short_line(text: str, limit: int) -> str:
     return " ".join(text.split()).replace('"', "'")[:limit]
 
 
-def _decision(row: DecisionRow, meeting: tuple[str, str | None] | None) -> Decision:
-    """A meeting's decision is credited to the team and names the meeting (ADR-0013). Older
-    events may carry ``decided_by`` guessed from diarization; it is not shown for those."""
-    decided_by = [] if meeting else [n for n in row.decided_by if n.strip()]
-    # Titles and caller-named deciders are free text: one short line each, so they cannot pose
-    # as more than a name where an agent reads the attribution.
-    if meeting:
-        meeting_id, title = meeting
-        name = _short_line(title or "", 120) or _short_line(meeting_id, 120)
-        attribution = f'Team decision in meeting "{name}"'
-    elif decided_by:
-        attribution = "Decided by " + ", ".join(_short_line(n, 60) for n in decided_by[:10])
+def _decision(row: DecisionRow, source: DecisionSource) -> Decision:
+    """Only a meeting's decision is credited to the team, and it names the meeting (ADR-0013). Any
+    other names whoever published it. Older events may carry a ``decided_by`` that was guessed from
+    diarization, or that names someone other than the publisher; neither is shown."""
+    publisher = source.publisher
+    decided_by: list[str] = []
+    if publisher is not None and publisher.user_id in row.decided_by:
+        decided_by = [publisher.user_id]
+        attribution = f"Decided by {publisher.user_id}"
+    elif publisher is not None:
+        attribution = f"Published by {publisher.id}"
     else:
-        attribution = "Team decision"
+        # A title is free text: one short line, so it cannot pose as more than a name where an
+        # agent reads the attribution.
+        name = _short_line(source.meeting_title or "", 120) or _short_line(
+            source.meeting_id or "unknown", 120
+        )
+        attribution = f'Team decision in meeting "{name}"'
     return Decision(
         id=row.id,
         statement=row.statement,
         topic=row.topic,
         rationale=row.rationale,
         attribution=attribution,
-        meeting_id=meeting[0] if meeting else None,
-        meeting_title=meeting[1] if meeting else None,
+        meeting_id=source.meeting_id,
+        meeting_title=source.meeting_title,
         decided_by=decided_by,
         decided_at=row.decided_at,
         supersedes=row.supersedes,

@@ -926,7 +926,8 @@ async def test_raw_events_cannot_say_someone_else_decided(
         assert r.status_code == 201, r.text
     r = await client.post(f"{TOOLS_PREFIX}/decisions", json={}, headers=auth(team["ada"]["human"]))
     shown = {d["id"]: d["attribution"] for d in r.json()["decisions"]}
-    assert shown["dec_mine"] == "Decided by linus"
+    publisher = {"human": "linus", "agent": "linus.claude-code"}[kind]
+    assert shown == {"dec_mine": "Decided by linus", "dec_none": f"Published by {publisher}"}
 
 
 async def _meeting(services, meeting_id: str, *participants: str) -> None:  # type: ignore[no-untyped-def]
