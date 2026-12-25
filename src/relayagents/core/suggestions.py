@@ -77,9 +77,9 @@ class Scored:
 
 @dataclass(frozen=True)
 class Evidence:
-    """One event that shows a person knows about a topic."""
+    """What shows that a person knows about a topic."""
 
-    event_id: str
+    event_ids: tuple[str, ...]  # the event that matched and, if another one, what ties them to it
     ts: datetime
     reason: str
 
@@ -225,8 +225,9 @@ def _evidence(
     def quote(text: str) -> str:  # masked before it is cut, or half a token would get through
         return f'"{short_line(redact(text), QUOTE_CHARS)}"'
 
-    def cite(did: str, event_id: str, ts: datetime) -> Evidence:
-        return Evidence(event_id, ts, f"{did} ({ts:%Y-%m-%d}, {event_id})")
+    def cite(did: str, last: str, ts: datetime) -> Evidence:
+        ids = tuple(dict.fromkeys((event.id, last)))
+        return Evidence(ids, ts, f"{did} ({ts:%Y-%m-%d}, {', '.join(ids)})")
 
     author = event.actor.user_id
     match event.payload:
@@ -237,7 +238,10 @@ def _evidence(
             ending = ", since superseded" if p.decision_id in superseded else ""
             yield author, cite(f"decided {quote(p.statement)}{ending}", event.id, event.ts)
         case ActionItemCreated() | ActionItemUpdated() | ActionItemClosed() as p:
-            if item := items.get(p.item_id):
+            item = items.get(p.item_id)
+            # A second creation under an item's id changed nothing, so it says nothing about it.
+            copy = item and isinstance(p, ActionItemCreated) and item.source_event_id != event.id
+            if item and not copy:
                 # Dated by the item's last change, not by the event that matched: whoever got an
                 # old item today is working on it now.
                 verb = "was" if item.status == "closed" else "is"
@@ -260,8 +264,8 @@ async def _answers(
     """The answers to these questions, by the id of the event that asked.
 
     Only the first event with a question's id asked it. A later copy, with other words, would make
-    people seem to have answered something else. The newest answer of every person to every
-    question comes before anyone's second, so the limit hides nobody behind a flood of answers.
+    people seem to have answered something else. Everyone's newest answer comes before anyone's
+    second, so the limit hides nobody behind a flood of answers.
     """
     question_id = EventRow.payload["question_id"].as_string()
     first = (
@@ -277,9 +281,7 @@ async def _answers(
         select(EventRow)
         .where(EventRow.type == "question.answered", question_id.in_(asked))
         .order_by(
-            func.row_number().over(
-                partition_by=(question_id, EventRow.actor_id), order_by=EventRow.seq.desc()
-            ),
+            func.row_number().over(partition_by=EventRow.actor_id, order_by=EventRow.seq.desc()),
             EventRow.seq.desc(),
         )
         .limit(limit)
@@ -359,7 +361,7 @@ def score_contacts(
             user=user,
             score=base.score + WEIGHT_TOPICS * share,
             reasons=(*base.reasons, *dict.fromkeys(e.reason for e in known)),
-            event_ids=tuple(dict.fromkeys(e.event_id for e in known)),
+            event_ids=tuple(dict.fromkeys(i for e in known for i in e.event_ids)),
         )
     ranked.pop(requester, None)
 

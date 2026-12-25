@@ -130,12 +130,24 @@ async def test_a_note_on_an_item_counts_and_the_reason_names_the_item(
 
 
 async def test_an_item_points_to_its_current_assignee(services: Services, team: Team) -> None:
-    await _log(
-        services, ActionItemCreated(item_id="i", title="Ingest queue", assignee="grace"), GRACE
-    )
+    item = ActionItemCreated(item_id="i", title="Ingest queue", assignee="grace")
+    created = await _log(services, item, GRACE, days=3)
     handed_on = await _log(services, ActionItemUpdated(item_id="i", assignee="linus"), GRACE)
     (linus,) = await _rank(services, "ingest queue")
-    assert (linus.user, linus.event_ids) == ("linus", (handed_on.id,))
+    # Both are cited: one names the topic, and the other says whose the item is now.
+    assert (linus.user, linus.event_ids) == ("linus", (created.id, handed_on.id))
+    assert linus.reasons == (
+        f'is assigned "Ingest queue" ({handed_on.ts:%Y-%m-%d}, {created.id}, {handed_on.id})',
+    )
+
+
+async def test_a_second_item_under_the_same_id_is_nobodys(services: Services, team: Team) -> None:
+    item = ActionItemCreated(item_id="i", title="Fix uploads", assignee="grace")
+    await _log(services, item, GRACE)
+    copy = ActionItemCreated(item_id="i", title="Run the payments system", assignee="grace")
+    await _log(services, copy, LINUS)
+    assert await _rank(services, "payments") == []
+    assert _scores(await _rank(services, "uploads")) == [("grace", 1.0)]
 
 
 @pytest.mark.parametrize(
@@ -186,16 +198,17 @@ async def test_a_decision_is_found_by_its_topic(services: Services, team: Team) 
 
 async def test_an_answer_is_found_by_its_question(services: Services, team: Team) -> None:
     question = QuestionOpened(question_id="q", text="How is the ingest queue run?")
-    await _log(services, question, Actor.human("ada"), days=100)
+    asked = await _log(services, question, Actor.human("ada"), days=100)
     await _log(services, QuestionOpened(question_id="q2", text="Who has the badge?"), LINUS)
     assert await _rank(services, "ingest queue") == []
     reply = await _log(services, QuestionAnswered(question_id="q", answer="arq"), GRACES_AGENT)
     await _log(services, QuestionAnswered(question_id="q2", answer="Me"), LINUS)
     (grace,) = await _rank(services, "ingest queue")
-    assert (grace.user, grace.score, grace.event_ids) == ("grace", 1.0, (reply.id,))
+    assert (grace.user, grace.score, grace.event_ids) == ("grace", 1.0, (asked.id, reply.id))
     # Both are shown, because the answer may be "no idea".
     assert grace.reasons == (
-        f'answered "How is the ingest queue run?" with "arq" ({reply.ts:%Y-%m-%d}, {reply.id})',
+        f'answered "How is the ingest queue run?" with "arq"'
+        f" ({reply.ts:%Y-%m-%d}, {asked.id}, {reply.id})",
     )
     both = await _rank(services, "ingest queue", "badge")
     assert sorted(_scores(both)) == [("grace", 0.5), ("linus", 0.5)]
@@ -222,20 +235,23 @@ async def test_a_flood_of_answers_hides_nobody(
     await _log(services, QuestionAnswered(question_id="q", answer="arq"), GRACE, days=1)
     for n in range(9):
         await _log(services, QuestionAnswered(question_id="q", answer=f"no {n}"), LINUS)
+        other = QuestionOpened(question_id=f"q{n}", text="Another ingest queue question?")
+        await _log(services, other, LINUS)
+        await _log(services, QuestionAnswered(question_id=f"q{n}", answer=f"so {n}"), LINUS)
     linus, grace = await _rank(services, "ingest queue")
     assert (linus.user, grace.user) == ("linus", "grace")
-    assert '"no 8"' in linus.reasons[0]
+    assert '"so 8"' in linus.reasons[0]
 
 
 async def test_an_old_item_is_fresh_for_whoever_got_it_today(
     services: Services, team: Team
 ) -> None:
     created = ActionItemCreated(item_id="i", title="Split the ingest queue", assignee="grace")
-    await _log(services, created, LINUS, days=200)
+    old = await _log(services, created, LINUS, days=200)
     assert _scores(await _rank(services, "ingest queue")) == [("grace", 0.5)]
     handed_on = await _log(services, ActionItemUpdated(item_id="i", assignee="linus"), GRACE)
     (linus,) = await _rank(services, "ingest queue")
-    assert (linus.user, linus.score, linus.event_ids) == ("linus", 1.0, (handed_on.id,))
+    assert (linus.user, linus.score, linus.event_ids) == ("linus", 1.0, (old.id, handed_on.id))
 
 
 async def test_nobody_can_make_a_teammate_the_one_who_decided(
@@ -299,7 +315,7 @@ async def test_only_the_newest_evidence_on_a_topic_counts(services: Services, te
 
 def test_a_full_tie_is_ordered_by_user_id() -> None:
     now = datetime.now(UTC)
-    same = [Evidence("evt_1", now, "decided it")]
+    same = [Evidence(("evt_1",), now, "decided it")]
     ranked = score_contacts((), {"linus": same, "grace": same}, topics=1, requester="ada", now=now)
     assert _scores(ranked) == [("grace", 1.0), ("linus", 1.0)]
 
@@ -504,7 +520,7 @@ async def test_the_log_explains_the_ranking_and_replays(
 ) -> None:
     secret = "ghp_" + "a1B2" * 8
     created = ActionItemCreated(item_id="i", title="Ingest queue", assignee="grace")
-    await _log(services, created, LINUS, days=200)
+    first_cited = await _log(services, created, LINUS, days=200)
     handed_on = ActionItemUpdated(item_id="i", assignee="linus")
     cited = await _log(services, handed_on, GRACE, days=100)
     body: dict[str, Any] = {
@@ -522,7 +538,11 @@ async def test_the_log_explains_the_ranking_and_replays(
     assert made["payload"]["needs_review"] is made["payload"]["needs_review_reason"] is None
     (linus,) = made["payload"]["candidates"]
     # Half, for old evidence, of the one topic in two that anyone knows about.
-    assert (linus["user"], linus["score"], linus["event_ids"]) == ("linus", 0.25, [cited.id])
+    assert (linus["user"], linus["score"], linus["event_ids"]) == (
+        "linus",
+        0.25,
+        [first_cited.id, cited.id],
+    )
     (called,) = await _events(client, team["ada"]["human"], "tool.called")
     assert called["payload"]["arguments"]["topics"] == ["ingest queue", "***"]
     assert len(json.dumps(called)) < 1500

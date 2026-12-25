@@ -42,9 +42,10 @@ dataset, ran the experiment, or set up the server. Team memory alone misses quie
    mentions many things in passing, and speaker labels are optional (ADR-0013). A decision that was
    superseded still counts, because the person knows why it was made, and the reason says it was
    superseded. A name that is not a Relay user is ignored.
-4. **Every reason from memory cites its event.** `reported "Moved ingest to its own queue"
-   (2026-11-03, evt_...)`. The person can check it, and the message to the teammate can say why
-   they are being asked.
+4. **Every reason from memory cites its events:** the one that names the topic and, if it is another
+   one, the one that ties the person to it, such as a later assignment or the answer. For example,
+   `reported "Moved ingest to its own queue" (2026-11-03, evt_...)`. The person can check it, and
+   the message to the teammate can say why they are being asked.
 5. **The score is a sum of shares, each between 0 and 1**, as in ADR-0014: ownership of the paths,
    recent commits to the paths, and topics. For topics, each one a person has evidence on counts
    1, or one half when their newest evidence is older than 90 days, divided by the number of
