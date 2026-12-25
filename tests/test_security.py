@@ -635,6 +635,36 @@ async def test_the_assignee_can_ask_in_an_items_thread(
     assert r.status_code == 400
 
 
+async def test_an_item_thread_is_open_to_whoever_has_the_item(
+    client: httpx.AsyncClient, team
+) -> None:  # type: ignore[no-untyped-def]
+    # Review of #59: the PM opens an item's conversation only when the assignee has a registered
+    # agent, and only with them. So an assignee without one, or a later one, could not ask in it.
+    await _create_item(client, team["ada"]["human"], "item_own", "grace")
+    ask = {"user": "ada", "question": "Which cache?", "thread_id": "item_own"}
+
+    async def asked(who: str) -> int:
+        r = await client.post(f"{TOOLS_PREFIX}/ask", json=ask, headers=auth(team[who]["agent"]))
+        return r.status_code
+
+    assert (await asked("grace"), await asked("linus")) == (200, 400)
+    payload = {"type": "action_item.updated", "item_id": "item_own", "assignee": "linus"}
+    r = await client.post(
+        "/v1/events", json={"payload": payload}, headers=auth(team["grace"]["human"])
+    )
+    assert r.status_code == 201, r.text
+    assert await asked("linus") == 200
+
+
+async def test_an_item_named_after_a_conversation_does_not_open_it(
+    client: httpx.AsyncClient, team
+) -> None:  # type: ignore[no-untyped-def]
+    thread = (await _ask(client, team["ada"]["agent"], "grace")).json()["thread_id"]
+    for taken in (thread, "tokens:ada"):
+        await _create_item(client, team["linus"]["human"], taken, "linus")
+        assert (await _ask(client, team["linus"]["agent"], "ada", taken)).status_code == 400
+
+
 async def test_raw_events_cannot_change_a_teammates_item(
     client: httpx.AsyncClient, services, team
 ) -> None:  # type: ignore[no-untyped-def]

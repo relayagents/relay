@@ -33,7 +33,8 @@ Rules that keep an agent from escalating to its human:
   it, and anyone can change an unassigned item. An item whose assignee is blank or is not a user
   here (a misspelled name from a meeting) counts as unassigned.
 - `ask` and a new A2A `message/send` can name an existing thread only when the caller takes part in
-  that conversation: they or their agents spoke in it, or it was addressed to them.
+  that conversation: they or their agents spoke in it, it was addressed to them, or it is about an
+  item assigned to them.
 
 ## Default policy by action type
 

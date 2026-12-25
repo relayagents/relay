@@ -31,8 +31,9 @@ from relayagents.core.events import (
     QuestionOpened,
 )
 from relayagents.core.ids import new_id
-from relayagents.core.models import A2ATaskRow, AgentRow
+from relayagents.core.models import A2ATaskRow, ActionItemRow, AgentRow
 from relayagents.core.projections import apply as project
+from relayagents.core.projections import item_owner
 from relayagents.core.store import EventStore
 
 MAX_THREAD_EVENTS = 100_000
@@ -46,7 +47,8 @@ async def thread_participants(session: AsyncSession, thread_id: str) -> set[str]
     """The users taking part in a conversation thread: empty if ``thread_id`` is not one.
 
     A user takes part if they or one of their agents said something in it, or if it was
-    addressed to them. System actors (the PM) open conversations but are nobody's user.
+    addressed to them, or if the conversation is about an item they have. System actors (the PM)
+    open conversations but are nobody's user.
 
     Only events Relay itself wrote for a conversation count: ``agent.message`` (the broker's
     alone; callers cannot publish it) and ``question.opened`` from ``ask`` (source ``a2a``).
@@ -70,6 +72,11 @@ async def thread_participants(session: AsyncSession, thread_id: str) -> set[str]
             users.add(Actor.agent(p.to_agent).user_id)
         elif isinstance(p, QuestionOpened) and p.asked_of:
             users.add(p.asked_of)
+    # An item's conversation has the item's id, and whoever has the item takes part. Only ids like
+    # Relay's own count: a caller could name an item after someone else's thread.
+    if thread_id.startswith("item_") and (item := await session.get(ActionItemRow, thread_id)):
+        owner = await item_owner(session, item)
+        users.update([owner] if owner else [])
     return users
 
 
