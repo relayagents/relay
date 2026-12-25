@@ -183,6 +183,7 @@ def score_reviewers(
     commits_by_user: Mapping[str, int],
     total_commits: int,
     exclude: Collection[str],
+    files_are: str = "changed files",
 ) -> list[Scored]:
     """Rank possible reviewers, best first, each with the reasons in plain words.
 
@@ -204,7 +205,7 @@ def score_reviewers(
             continue
         reasons: list[str] = []
         if files:
-            reasons.append(f"code owner of {files} of {total_files} changed files")
+            reasons.append(f"code owner of {files} of {total_files} {files_are}")
         if commits and total_commits > 0:
             reasons.append(f"wrote {commits} of the last {total_commits} commits to these files")
         scored.append(Scored(user=user, score=score, reasons=tuple(reasons)))
@@ -221,10 +222,13 @@ def _who_knows(
 
     match event.payload:
         case DecisionMade() as p if event.source != "meeting":
-            # A meeting's decision is the team's, and names on older ones were guessed (ADR-0013).
-            # Someone whose decision was replaced still knows why it was made.
+            # A meeting's decision is the team's (ADR-0013). For any other, only the publisher's own
+            # name counts: anyone could have named a teammate. Someone whose decision was replaced
+            # still knows why it was made.
             ending = ", since superseded" if p.decision_id in superseded else ""
-            return [*p.decided_by], f"decided {quote(p.statement)}{ending}"
+            publisher = event.actor.user_id
+            who = publisher if publisher in p.decided_by else None
+            return [who], f"decided {quote(p.statement)}{ending}"
         case ActionItemCreated() | ActionItemUpdated() | ActionItemClosed() as p:
             if item := items.get(p.item_id):
                 verb = "was" if item.status == "closed" else "is"

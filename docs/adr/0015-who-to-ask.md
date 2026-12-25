@@ -25,14 +25,15 @@ dataset, ran the experiment, or set up the server. Team memory alone misses quie
    to five short `topics` to look up ("ingest queue", "speaker labels"). Choosing them is the part
    that needs language understanding, and the agent already has it, so Relay runs no model. When
    the question is about code, the agent adds the same `repo`, `paths`, `codeowners`, and
-   `authors` as for a review. At least one topic or one path is required.
+   `authors` as for a review. At least one topic or one path is required. A field that belongs to
+   the other kind (`pr` and `policy`, or `topics` for a review) is refused.
 2. **Look for the answer before the person.** The skill tells the agent to call `recall` first. If
    the answer is there, nobody needs to be interrupted.
 3. **Only events that show someone knows count as evidence.**
 
    | Event that matches a topic | Who it points to |
    |---|---|
-   | `decision.made` | the people named in `decided_by`, if any; nobody for a meeting's decision (ADR-0013) |
+   | `decision.made` | whoever published it, if they named themselves in `decided_by`; nobody for a meeting's decision (ADR-0013) |
    | `action_item.created`, `.updated`, `.closed` | the item's current assignee |
    | `report.posted` | the person who reported, also when their agent did |
    | `question.answered` | the person who answered, also when their agent did |
@@ -58,8 +59,8 @@ dataset, ran the experiment, or set up the server. Team memory alone misses quie
    shows its human the top candidate and why, drafts the question, and sends it with `ask` only
    after a yes. The person who asked is never a candidate.
 8. **It is recorded as `suggestion.made` with `kind="contact"`.** `needs_review` is empty for this
-   kind. Like every suggestion it stays out of `recall`, or a question about a topic would become
-   evidence about the topic.
+   kind, and so is `request_via` in the reply. Like every suggestion it stays out of `recall`, or a
+   question about a topic would become evidence about the topic.
 
 ## Alternatives
 

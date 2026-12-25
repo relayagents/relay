@@ -50,8 +50,10 @@ Update this file when you finish or reprioritize something; it is the handoff be
    follows the watcher in ADR-0011: the watcher records each pull request's changed paths and
    tracks drafts, a worker compares paths across open pull requests by different authors, and each
    author gets one direct message per overlapping pair. Authors of overlapping pull requests then
-   become a third source of reviewer candidates. Learning from what people do with a suggestion is
-   deferred until people use them (same ADR).
+   become a third source of candidates, for a review and for "who knows about this", which shipped
+   with topics, code owners, and recent authors only ([ADR-0015](adr/0015-who-to-ask.md),
+   decision 6). Learning from what people do with a suggestion is deferred until people use them
+   (ADR-0014).
 
 ## Known gaps, accepted for now
 

@@ -1,12 +1,19 @@
-"""Who to ask (ADR-0015): evidence from the event log, and ranking the people it points to."""
+"""Who to ask (ADR-0015): evidence from the event log, ranking, and `suggest(kind="contact")`."""
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
+import httpx
 import pytest
+import typer
+from pydantic import ValidationError
 from sqlalchemy.event import listen
+from typer.testing import CliRunner
 
+from relayagents.connectors.slack.chat import RecordingChatApp
 from relayagents.core import suggestions
 from relayagents.core.events import (
     ActionItemClosed,
@@ -21,12 +28,18 @@ from relayagents.core.events import (
     ReportPosted,
     Source,
     StandupPosted,
+    SuggestionMade,
     TranscriptSegment,
 )
-from relayagents.core.projections import apply
+from relayagents.core.models import UserRow
+from relayagents.core.projections import apply, rebuild
 from relayagents.core.store import EventStore
 from relayagents.core.suggestions import Evidence, Scored, score_contacts, topic_evidence
+from relayagents.tools.cli import register_tool_commands
 from relayagents.tools.context import Services
+from relayagents.tools.rest import TOOLS_PREFIX
+from relayagents.tools.schemas import SuggestInput
+from tests.conftest import auth
 
 GRACE, LINUS = Actor.human("grace"), Actor.human("linus")
 GRACES_AGENT = Actor.agent("grace.claude-code")
@@ -76,7 +89,7 @@ def _scores(ranked: list[Scored]) -> list[tuple[str, float]]:
         ),
         (
             DecisionMade(decision_id="d", statement="One queue for ingest", decided_by=["grace"]),
-            LINUS,
+            Actor.agent("grace.claude-code"),
             "decided",
         ),
         (
@@ -158,6 +171,14 @@ async def test_these_events_point_to_nobody(
 ) -> None:
     await _log(services, payload, Actor.system("relay.extractor"), source=source)
     assert await _rank(services, "ingest queue") == []
+
+
+async def test_nobody_can_make_a_teammate_the_one_who_decided(
+    services: Services, team: Team
+) -> None:
+    names = DecisionMade(decision_id="d", statement="Ingest queue", decided_by=["grace", "linus"])
+    await _log(services, names, LINUS)
+    assert _scores(await _rank(services, "ingest queue")) == [("linus", 1.0)]
 
 
 async def test_a_superseded_decision_still_counts_and_says_so(
@@ -305,3 +326,231 @@ async def test_a_reason_is_one_short_redacted_line(services: Services, team: Tea
     (reason,) = grace.reasons
     assert reason.startswith(f"reported \"Ingest queue 'live' now {'x' * 60} *** and ")
     assert len(reason.splitlines()) == 1 and len(reason) < 170
+
+
+# ---- the tool -------------------------------------------------------------------------------
+
+
+async def _tool(client: httpx.AsyncClient, token: str, name: str, **body: Any) -> dict[str, Any]:
+    r = await client.post(f"{TOOLS_PREFIX}/{name}", json=body, headers=auth(token))
+    assert r.status_code == 200, r.text
+    return dict(r.json())
+
+
+async def _events(client: httpx.AsyncClient, token: str, etype: str) -> list[dict[str, Any]]:
+    r = await client.get("/v1/events", params={"type": [etype]}, headers=auth(token))
+    assert r.status_code == 200, r.text
+    return list(r.json())
+
+
+async def test_from_an_empty_recall_to_asking_the_right_person(
+    client: httpx.AsyncClient, services: Services, team: Team
+) -> None:
+    grace, ada = team["grace"]["agent"], team["ada"]["agent"]
+    report = await _tool(client, grace, "report", text="Moved ingest to its own queue")
+
+    question = "why does the ingest queue drop long recordings"
+    assert (await _tool(client, ada, "recall", query=question))["hits"] == []
+
+    out = await _tool(
+        client, ada, "suggest", kind="contact", summary=question, topics=["ingest queue"]
+    )
+    (made,) = await _events(client, team["ada"]["human"], "suggestion.made")
+    said = f'reported "Moved ingest to its own queue" ({datetime.now(UTC):%Y-%m-%d}, {report["event_id"]})'
+    assert out == {
+        "event_id": made["id"],
+        "needs_review": None,
+        "candidates": [{"user": "grace", "github_login": None, "score": 1.0, "reasons": [said]}],
+        "unmapped": [],
+        "request_via": None,
+    }
+    assert isinstance(services.chat, RecordingChatApp)
+    assert services.chat.dms == []
+
+    asked = await _tool(
+        client, ada, "ask", user=out["candidates"][0]["user"], question=f"{question}?"
+    )
+    assert asked["notified"] and asked["to_agent"] == "grace.claude-code"
+    (dm,) = services.chat.dms
+    assert dm["user_id"] == "grace" and question in dm["text"]
+
+    # Neither the suggestion nor the question is evidence, or a thing the team knows.
+    again = await _tool(client, ada, "suggest", kind="contact", topics=["long recordings"])
+    assert again["candidates"] == []
+    hits = (await _tool(client, ada, "recall", query=question))["hits"]
+    assert {h["event_type"] for h in hits} == {"question.opened", "agent.message"}
+
+
+async def test_paths_and_topics_make_one_ranking(
+    client: httpx.AsyncClient, services: Services, team: Team
+) -> None:
+    async with services.db.session() as session:
+        for user, login in (("grace", "grace-gh"), ("linus", "linus-gh")):
+            row = await session.get(UserRow, user)
+            assert row is not None
+            row.github_login, row.email = login, f"{user}@example.com"
+        await session.commit()
+    event = await _log(services, ReportPosted(text="Tuned the ingest queue"), LINUS)
+    code: dict[str, Any] = {
+        "kind": "contact",
+        "paths": ["src/ingest/queue.py", "README.md"],
+        "codeowners": "/src/ @grace-gh @relayagents/core\n",
+        "authors": {"linus@example.com": 1, "grace@example.com": 3, "stranger@example.com": 0},
+    }
+    paths_only = await _tool(client, team["ada"]["agent"], "suggest", **code)
+    assert [(c["user"], c["score"]) for c in paths_only["candidates"]] == [
+        ("grace", 1.25),
+        ("linus", 0.25),
+    ]
+    assert paths_only["candidates"][0]["reasons"] == [
+        "code owner of 1 of 2 files",
+        "wrote 3 of the last 4 commits to these files",
+    ]
+    assert paths_only["unmapped"] == ["@relayagents/core", "stranger@example.com"]
+
+    both = await _tool(
+        client, team["ada"]["agent"], "suggest", **code, topics=["ingest queue"], limit=1
+    )
+    (linus,) = both["candidates"]
+    assert (linus["user"], linus["github_login"], linus["score"]) == ("linus", "linus-gh", 1.25)
+    assert linus["reasons"] == [
+        "wrote 1 of the last 4 commits to these files",
+        f'reported "Tuned the ingest queue" ({event.ts:%Y-%m-%d}, {event.id})',
+    ]
+
+
+async def test_nobody_found_is_an_answer(client: httpx.AsyncClient, team: Team) -> None:
+    out = await _tool(
+        client, team["ada"]["agent"], "suggest", kind="contact", topics=["ingest queue"]
+    )
+    assert out["candidates"] == [] and out["event_id"]
+
+
+async def test_the_log_explains_the_ranking_and_replays(
+    client: httpx.AsyncClient, services: Services, team: Team
+) -> None:
+    secret = "ghp_" + "a1B2" * 8
+    created = await _log(
+        services,
+        ActionItemCreated(item_id="i", title="Ingest queue", assignee="grace"),
+        LINUS,
+        days=100,
+    )
+    await _log(services, ActionItemUpdated(item_id="i", assignee="linus"), GRACE)
+    body: dict[str, Any] = {
+        "kind": "contact",
+        "topics": ["ingest queue", " Ingest  QUEUE", secret],
+        "summary": f"where does {secret} go",
+        "codeowners": "* @grace-gh\n" * 500,
+        "paths": ["src/ingest/queue.py"],
+    }
+    first = await _tool(client, team["ada"]["agent"], "suggest", **body)
+    (made,) = await _events(client, team["ada"]["human"], "suggestion.made")
+    assert made["payload"]["kind"] == "contact"
+    assert made["payload"]["topics"] == ["ingest queue", "***"]
+    assert made["payload"]["summary"] == "where does *** go"
+    assert made["payload"]["needs_review"] is made["payload"]["needs_review_reason"] is None
+    (linus,) = made["payload"]["candidates"]
+    # Half, for old evidence, of the one topic in two that anyone knows about.
+    assert (linus["user"], linus["score"], linus["event_ids"]) == ("linus", 0.25, [created.id])
+    (called,) = await _events(client, team["ada"]["human"], "tool.called")
+    assert called["payload"]["arguments"]["topics"] == ["ingest queue", "***"]
+    assert len(json.dumps(called)) < 1500
+
+    async with services.db.session() as session:
+        await rebuild(session, EventStore(session))
+        await session.commit()
+    second = await _tool(client, team["ada"]["agent"], "suggest", **body)
+    assert second["candidates"] == first["candidates"] != []
+
+
+def test_a_suggestion_recorded_before_contacts_existed_still_loads() -> None:
+    old = {
+        "type": "suggestion.made",
+        "kind": "review",
+        "repo": "relayagents/relay",
+        "needs_review": True,
+        "needs_review_reason": "changed files outside the ignore list",
+        "candidates": [{"user": "grace", "score": 1.0, "reasons": ["code owner"]}],
+    }
+    loaded = SuggestionMade.model_validate(old)
+    assert loaded.topics == [] and loaded.candidates[0].event_ids == []
+
+
+# ---- what each kind takes -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("body", "says"),
+    [
+        ({}, "at least one topic or path"),
+        ({"topics": [], "paths": [], "repo": "relayagents/relay"}, "at least one topic or path"),
+        ({"topics": ["queue"], "pr": 7}, "pr does not apply to kind=contact"),
+        ({"topics": ["queue"], "policy": "[review]"}, "policy does not apply to kind=contact"),
+        ({"topics": ["queue"], "codeowners": "* @g"}, "codeowners needs paths"),
+        ({"topics": ["queue"], "authors": {"g@example.com": 1}}, "authors needs paths"),
+        ({"topics": [f"topic {i}" for i in range(6)]}, "at most 5 items"),
+        ({"topics": ["q" * 81]}, "at most 80 characters"),
+        ({"topics": ["queue", "CI"]}, "'CI' has no word of three or more letters"),
+        ({"topics": ["___"]}, "'___' has no word of three or more letters"),
+        ({"topics": [" "]}, "no word of three or more letters"),
+        ({"topics": ["queue"], "repo": "ingest queue"}, "should match pattern"),
+        ({"kind": "review", "topics": ["queue"]}, "topics does not apply to kind=review"),
+    ],
+)
+async def test_bad_input_is_refused_with_the_reason(
+    client: httpx.AsyncClient, team: Team, body: dict[str, Any], says: str
+) -> None:
+    if body.get("kind") == "review":
+        body = {"repo": "relayagents/relay", "paths": ["a.py"], **body}
+    r = await client.post(
+        f"{TOOLS_PREFIX}/suggest",
+        json={"kind": "contact", **body},
+        headers=auth(team["ada"]["agent"]),
+    )
+    assert r.status_code == 422, r.text
+    assert says in r.text
+
+
+@pytest.mark.parametrize(
+    ("body", "errors"),
+    [
+        ({}, [("repo", "missing"), ("paths", "missing")]),
+        ({"repo": "a/b", "pr": 1}, [("paths", "missing")]),
+        ({"kind": "review", "paths": ["a.py"]}, [("repo", "missing")]),
+        ({"repo": "a/b", "paths": []}, [("paths", "too_short")]),
+        # What MCP sends for arguments the agent left out.
+        ({"repo": None, "paths": [], "topics": []}, [("repo", "missing"), ("paths", "too_short")]),
+    ],
+)
+def test_a_review_still_needs_repo_and_paths(
+    body: dict[str, Any], errors: list[tuple[str, str]]
+) -> None:
+    with pytest.raises(ValidationError) as caught:
+        SuggestInput.model_validate(body)
+    assert [(e["loc"], e["type"]) for e in caught.value.errors()] == [
+        ((name,), kind) for name, kind in errors
+    ]
+
+
+def test_the_command_line_takes_a_contact_question() -> None:
+    sent: list[dict[str, Any]] = []
+
+    class FakeClient:
+        def call_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+            sent.append(SuggestInput.model_validate(args).model_dump())
+            return {
+                "event_id": "evt_1",
+                "needs_review": None,
+                "candidates": [],
+                "unmapped": [],
+                "request_via": None,
+            }
+
+    app = typer.Typer()
+    register_tool_commands(app, FakeClient)
+    typed = ["suggest", "--kind", "contact", "--topics", "ingest queue", "--topics", "labels"]
+    result = CliRunner().invoke(app, typed)
+    assert result.exit_code == 0, result.output
+    assert result.output == "nobody to suggest\n"
+    assert sent[0]["topics"] == ["ingest queue", "labels"] and sent[0]["repo"] is None

@@ -155,6 +155,8 @@ async def test_mcp_says_why_a_call_was_refused(app, team) -> None:  # type: igno
         for tool, arguments, reason in (
             ("report", {"text": "done", "item_id": "nope"}, "no such action item: nope"),
             ("suggest", {"repo": "a/b", "paths": []}, "at least 1 item"),
+            ("suggest", {"paths": ["a.py"]}, "Field required"),
+            ("suggest", {"kind": "contact"}, "needs at least one topic or path"),
         ):
             res = await session.call_tool(tool, arguments)
             assert res.is_error and reason in str(res.content), (tool, res.content)

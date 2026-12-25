@@ -128,6 +128,7 @@ The same ten operations exist as MCP tools, `relay` subcommands, and `POST /v1/t
 | `decisions --topic` | decisions with dates, the meeting each came from, and superseded-by links |
 | `post <text>` | post to Slack via Relay's app with "posted by X's agent" attribution |
 | `suggest <repo> --paths ...` | who should review a pull request: ranked teammates with reasons, from CODEOWNERS and recent authors; nothing is sent ([suggestions](docs/suggestions.md)) |
+| `suggest --kind contact --topics ...` | who knows about something: the same, also from decisions, action items, reports, and answers in team memory |
 
 ## Principles
 
