@@ -18,8 +18,38 @@ uv run ruff check src tests && uv run ruff format --check src tests
 uv run pyright
 ```
 
-Tests run against SQLite and need no services. The Postgres migration and a compose config check
-run in CI.
+The default suite uses SQLite and needs no services. CI also runs these two checks.
+
+### PostgreSQL and pgvector
+
+Use a disposable PostgreSQL 16 server with pgvector installed. The test role needs permission
+to create databases and install the vector extension. Each test creates a randomly named database,
+runs Alembic to head and drops that database on teardown. The supplied database is only used
+for administration. The suite skips unless you explicitly set `RELAY_TEST_POSTGRES_URL`.
+
+```bash
+docker run --rm -d --name relay-test-pg -e POSTGRES_PASSWORD=test -p 127.0.0.1:55432:5432 pgvector/pgvector:pg16
+# Wait for the server to accept connections before running pytest.
+docker exec relay-test-pg pg_isready -U postgres
+RELAY_TEST_POSTGRES_URL=postgresql+asyncpg://postgres:test@127.0.0.1:55432/postgres uv run --frozen pytest -q tests/test_postgres.py
+docker stop relay-test-pg
+```
+
+The tests check transaction visibility and rollback, concurrent approval resolution, event
+round trips and replay order, and cosine search against stored vectors.
+
+### Compose smoke test
+
+Run `scripts/compose-smoke.sh` from a checkout with Docker Compose v2, Bash and Python 3.
+It builds the Relay image unless you pass a local image tag as the first argument, as CI does.
+The script uses a separate project, private network and disposable volumes. It ignores local
+Compose overrides, `.env` and provider credentials. No host ports are required.
+
+The probe uploads a synthetic transcript over HTTP, waits for extraction through Redis and
+the worker, checks decision and action item citations, then verifies that only the human
+can resolve an agent's approval request. Keyword extraction needs no model. Audio transcription,
+Slack and external writes stay disabled. On failure the script prints service logs before
+tearing down the project.
 
 ## The workflow
 

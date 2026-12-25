@@ -39,8 +39,8 @@ RELAY_DATABASE_URL=sqlite+aiosqlite:///dev.db uv run alembic upgrade head   # mi
 RELAY_DATABASE_URL=sqlite+aiosqlite:///dev.db RELAY_ENVIRONMENT=test uv run relay serve   # API alone at :8000
 ```
 
-Docker is not required for tests. CI runs the same commands plus the Postgres migration and a
-`docker compose config` check; keep it green.
+Docker is optional for the default suite. CI also runs application tests on migrated PostgreSQL
+with pgvector and a Compose smoke test. See CONTRIBUTING.md to run both locally.
 
 ## How we work
 
@@ -50,6 +50,10 @@ Docker is not required for tests. CI runs the same commands plus the Postgres mi
   `CONTRIBUTING.md`).
 - **Small conventional commits.** `feat(core): ...`, `fix(api): ...`, `docs: ...`, `test: ...`,
   `chore: ...`. Say why in the body when it isn't obvious.
+- **Add regression coverage for bug fixes.** Add or update an automated test that reproduces the
+  specific bug and verifies the correct behavior, preferably at the highest practical layer. When
+  feasible, confirm it fails before the fix and passes afterward. If a meaningful automated test is
+  impractical, explain why and record how the fix was verified in the PR.
 - **Self-review before you open the PR.** Read your own diff as a reviewer would. If you are a
   coding agent, run a review pass (correctness, then a security lens if you touched auth, tokens,
   the broker, approvals, or uploads) and fix what it finds *before* submitting. A PR should arrive
