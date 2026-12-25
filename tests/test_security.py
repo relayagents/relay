@@ -1052,6 +1052,31 @@ async def test_raw_events_can_only_be_filed_under_your_own_threads(
         assert r.status_code == 201 and r.json()["thread_id"] == thread, (thread, r.text)
 
 
+async def test_only_news_about_an_item_may_be_filed_under_it_by_anyone(
+    client: httpx.AsyncClient, services, team
+) -> None:  # type: ignore[no-untyped-def]
+    # Review of #74: an item's id is also its conversation. `ask` refuses anyone who is not in it,
+    # but a question or a decision could still be published into it.
+    await create_item(services, "item_talk", "grace")
+    for event in (
+        {"type": "question.opened", "question_id": "q_new", "text": "x"},
+        {"type": "decision.made", "decision_id": "dec_new", "statement": "x"},
+        {"type": "action_item.created", "item_id": "item_new", "title": "x"},
+    ):
+        r = await _publish(client, team["linus"]["agent"], "item_talk", **event)
+        assert r.status_code == 403 and "is not yours" in r.json()["detail"], r.text
+        r = await _publish(client, team["grace"]["agent"], "item_talk", **event)
+        assert r.status_code == 201, r.text
+    await create_item(services, "item_free", None)
+    for news in (
+        {"type": "report.posted", "text": "saw it fail", "item_id": "item_talk"},
+        {"type": "action_item.updated", "item_id": "item_free", "note": "looking"},
+        {"type": "action_item.closed", "item_id": "item_free"},
+    ):
+        r = await _publish(client, team["linus"]["agent"], news["item_id"], **news)
+        assert r.status_code == 201, r.text
+
+
 @pytest.mark.parametrize("kind", ["human", "agent"])
 async def test_a_new_item_cannot_take_the_name_of_another_thread(
     client: httpx.AsyncClient, services, team, kind: str

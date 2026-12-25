@@ -120,13 +120,15 @@ async def _authorize(session: AsyncSession, event: Event, user_id: str) -> None:
             and not await _takes_part(session, question.thread_id, user_id)
         ):
             raise HTTPException(403, f"you are not part of question {p.question_id}")
-    # Anyone may file under an item, as `report` does; under anything else, only who is in it.
+    # Anyone may file news about an item under it, as `report` does. Everything else is part of a
+    # conversation or a meeting, and only for who is in it.
     thread = event.thread_id
-    if (
-        thread is not None
-        and await session.get(ActionItemRow, thread) is None
-        and not await _takes_part(session, thread, user_id)
-    ):
+    if thread is None:
+        return
+    news = isinstance(p, ReportPosted | ActionItemUpdated | ActionItemClosed)
+    if news and await session.get(ActionItemRow, thread) is not None:
+        return
+    if not await _takes_part(session, thread, user_id):
         raise HTTPException(403, f"thread {thread!r} is not yours to file under")
 
 

@@ -55,8 +55,9 @@ Rules that keep an agent from escalating to its human:
     takes part in the conversation, or attended the meeting, it was asked in (403). Anyone may
     answer one addressed to nobody: the digest puts those to the whole team. The question must
     exist (404), and a new one needs an id not in use (409).
-  - `thread_id` may be left out. Otherwise it must be an existing action item, a conversation the
-    caller takes part in, or a meeting whose participants include them (403).
+  - `thread_id` may be left out. Otherwise it must be a conversation the caller takes part in, or a
+    meeting whose participants include them (403). Reports and changes to an item may also be
+    filed under any existing item.
 - `ask` and a new A2A `message/send` can name an existing thread only when the caller takes part in
   that conversation: they or their agents spoke in it, it was addressed to them, or it is about an
   item assigned to them.
