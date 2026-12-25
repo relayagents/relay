@@ -65,7 +65,8 @@ work in this project, and never include secrets or private file contents.
 
 After you open a pull request that is not a draft, or when your human asks who should review:
 
-1. Stop if `.relay/policy.toml` sets review `mode = "off"`, or if
+1. Stop if the base branch's policy (`git show <base>:.relay/policy.toml`, when there is one) sets
+   review `mode = "off"`, or if
    `gh pr view <number> --json reviewRequests` already lists a reviewer: the team's own process has
    answered. Say nothing when you got here by yourself. If your human asked, tell them which of
    the two it was.
@@ -73,8 +74,8 @@ After you open a pull request that is not a draft, or when your human asks who s
    author (`gh pr view <number> --json author --jq .author.login`), the changed paths
    (`git -c core.quotepath=off diff --name-only <base>...HEAD`), a one-line summary, the text of
    the CODEOWNERS file on the base branch, where GitHub reads it (`git show <base>:<file>`, for
-   `.github/CODEOWNERS`, then `CODEOWNERS`, then `docs/CODEOWNERS`) and of `.relay/policy.toml`
-   when they exist, and `authors`: each author email with its number of recent commits to the
+   `.github/CODEOWNERS`, then `CODEOWNERS`, then `docs/CODEOWNERS`) and of that policy, when they
+   exist, and `authors`: each author email with its number of recent commits to the
    changed paths. Run this from the repository root, with the pull request's branch checked out;
    it never puts a file name into the shell command itself:
    `git diff -z --name-only --no-renames <base>...HEAD | xargs -0 git --literal-pathspecs log <base> --since=90.days --format=%ae -- | sort | uniq -c`

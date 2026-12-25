@@ -30,7 +30,7 @@ what the agent cannot see, which is the team.
 | `pr_author` | the GitHub login of its author, who is never suggested, and neither is the person asking |
 | `summary` | one line on what the change does |
 | `codeowners` | the text of the base branch's CODEOWNERS file, if there is one |
-| `policy` | the text of `.relay/policy.toml`, if there is one |
+| `policy` | the text of the base branch's `.relay/policy.toml`, if there is one |
 | `authors` | recent authors of the changed paths: git author email → number of commits (up to 500) |
 | `limit` | how many candidates to return (default 3) |
 

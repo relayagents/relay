@@ -87,7 +87,8 @@ def test_connect_guide_matches_setup_agent() -> None:
 
 def test_the_skills_review_commands_read_the_base_branch(tmp_path: Path) -> None:
     # Agents run these as written. On a pull request that renames a file, the history has to be
-    # looked up under the old name, and GitHub takes CODEOWNERS from the base branch.
+    # looked up under the old name. GitHub takes CODEOWNERS from the base branch, and a change to
+    # either file counts once it is merged.
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env |= {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
 
@@ -104,19 +105,23 @@ def test_the_skills_review_commands_read_the_base_branch(tmp_path: Path) -> None
     run("git init -q -b main .")
     (tmp_path / "old name.py").write_text("".join(f"line {n}\n" for n in range(50)))
     (tmp_path / "CODEOWNERS").write_text("* @grace-gh\n")
+    (tmp_path / ".relay").mkdir()
+    (tmp_path / ".relay" / "policy.toml").write_text('[review]\nmode = "off"\n')
     commit("grace")
     run("git checkout -q -b change && git mv 'old name.py' new.py")
     (tmp_path / "CODEOWNERS").write_text("* @mallory\n")
+    (tmp_path / ".relay" / "policy.toml").unlink()
     commit("mallory")
 
     review = SKILL.read_text().split("## Suggest a reviewer", 1)[1].split("\n## ", 1)[0]
     commands = [" ".join(c.split()) for c in re.findall(r"`(git [^`]+)`", review)]
     (names,) = [c for c in commands if "--name-only" in c and "xargs" not in c]
     (history,) = [c for c in commands if "xargs" in c]
-    (owners,) = [c for c in commands if c.startswith("git show")]
-    assert run(names).split("\n") == ["CODEOWNERS", "new.py", ""]
+    (policy, owners) = [c for c in commands if c.startswith("git show")]
+    assert run(names).split("\n") == [".relay/policy.toml", "CODEOWNERS", "new.py", ""]
+    assert run(policy) == '[review]\nmode = "off"\n'
     assert run(owners.replace("<file>", "CODEOWNERS")) == "* @grace-gh\n"
-    run("git checkout -q main -- CODEOWNERS")  # leaves only the rename
+    run("git checkout -q main -- CODEOWNERS .relay")  # leaves only the rename
     commit("mallory")
     assert run(history).split() == ["1", "grace@example.com"]
 
