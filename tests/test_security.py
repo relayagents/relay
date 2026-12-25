@@ -11,7 +11,8 @@ from relayagents.api.a2a_broker import broker
 from relayagents.api.a2a_broker.types import Message
 from relayagents.api.auth import DEFAULT_SCOPES, mint_token
 from relayagents.api.routes.users import AddUserIn, approve_device, create_user_with_tokens
-from relayagents.core.events import Actor, Event, QuestionOpened
+from relayagents.core.events import Actor, DecisionMade, Event, QuestionOpened
+from relayagents.core.projections import apply as project
 from relayagents.core.store import EventStore
 from relayagents.tools.rest import TOOLS_PREFIX
 from relayagents.tools.runtime import redact
@@ -773,6 +774,67 @@ async def test_raw_events_cannot_reuse_an_item_id(
     )
     assert r.status_code == 409 and "item_taken already exists" in r.json()["detail"], r.text
     assert await _non_audit_events(services) == before
+
+
+async def _team_decision(services, decision_id: str) -> None:  # type: ignore[no-untyped-def]
+    """Write decision.made as extraction does."""
+    event = Event.new(
+        DecisionMade(decision_id=decision_id, statement="We cache in pgvector", topic="cache"),
+        actor=Actor.system("relay.extractor"),
+        source="meeting",
+    )
+    async with services.db.session() as session:
+        await EventStore(session).append(event)
+        await project(session, event)
+        await session.commit()
+
+
+@pytest.mark.parametrize("kind", ["human", "agent"])
+async def test_raw_events_cannot_replace_a_team_decision(
+    client: httpx.AsyncClient, services, team, kind: str
+) -> None:  # type: ignore[no-untyped-def]
+    # #61: anyone could mark a decision the team made in a meeting as superseded by their own.
+    await _team_decision(services, "dec_team")
+    before = await _non_audit_events(services)
+    mine = {"type": "decision.made", "statement": "We cache in Redis", "topic": "cache"}
+    for supersedes in ("dec_team", "dec_unknown", ""):
+        r = await _publish(
+            client, team["linus"][kind], **mine, decision_id="dec_x", supersedes=supersedes
+        )
+        assert r.status_code == 403 and "supersede" in r.json()["detail"], r.text
+    # nor under the id of a decision that exists, which the projection would have ignored
+    r = await _publish(client, team["linus"][kind], **mine, decision_id="dec_team")
+    assert r.status_code == 409 and "dec_team already exists" in r.json()["detail"], r.text
+    assert await _non_audit_events(services) == before
+    # a decision that replaces nothing may be published, and the team's stays current
+    r = await _publish(client, team["linus"][kind], **mine, decision_id="dec_x")
+    assert r.status_code == 201, r.text
+    r = await client.post(f"{TOOLS_PREFIX}/decisions", json={}, headers=auth(team["ada"]["human"]))
+    current = {d["id"]: d["superseded_by"] for d in r.json()["decisions"]}
+    assert current == {"dec_team": None, "dec_x": None}
+
+
+@pytest.mark.parametrize("kind", ["human", "agent"])
+async def test_raw_events_cannot_say_someone_else_decided(
+    client: httpx.AsyncClient, services, team, kind: str
+) -> None:  # type: ignore[no-untyped-def]
+    # #61: `decisions` shows a published decision as "Decided by <decided_by>", so a caller could
+    # put a decision in a teammate's mouth.
+    async def decide(decision_id: str, **more: Any) -> httpx.Response:
+        payload = {"type": "decision.made", "decision_id": decision_id, "statement": "Use Redis"}
+        return await _publish(client, team["linus"][kind], **payload, **more)
+
+    before = await _non_audit_events(services)
+    for others in (["grace"], ["linus", "grace"], ["the team"], [""], ["linus.claude-code"]):
+        r = await decide("dec_x", decided_by=others)
+        assert r.status_code == 403 and "decided_by" in r.json()["detail"], (others, r.text)
+    assert await _non_audit_events(services) == before
+    for decision_id, own in (("dec_mine", ["linus"]), ("dec_none", [])):
+        r = await decide(decision_id, decided_by=own)
+        assert r.status_code == 201, r.text
+    r = await client.post(f"{TOOLS_PREFIX}/decisions", json={}, headers=auth(team["ada"]["human"]))
+    shown = {d["id"]: d["attribution"] for d in r.json()["decisions"]}
+    assert shown["dec_mine"] == "Decided by linus"
 
 
 async def test_published_questions_do_not_make_you_a_participant(

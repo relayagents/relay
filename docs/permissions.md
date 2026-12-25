@@ -39,6 +39,9 @@ Rules that keep an agent from escalating to its human:
     item is fine.
   - A new item is for the caller or for nobody yet (403), under an id not in use (409). Only
     extraction assigns new work to a teammate.
+  - A decision may not set `supersedes` or name anyone but the caller in `decided_by` (403), or
+    reuse the id of another decision (409). What replaces what is the extractor's call
+    ([ADR-0005](adr/0005-team-memory-without-a-graph.md)).
 - `ask` and a new A2A `message/send` can name an existing thread only when the caller takes part in
   that conversation: they or their agents spoke in it, it was addressed to them, or it is about an
   item assigned to them.

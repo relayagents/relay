@@ -15,11 +15,12 @@ from relayagents.core.events import (
     ActionItemClosed,
     ActionItemCreated,
     ActionItemUpdated,
+    DecisionMade,
     Event,
     ReportPosted,
 )
 from relayagents.core.indexing import index_later
-from relayagents.core.models import ActionItemRow
+from relayagents.core.models import ActionItemRow, DecisionRow
 from relayagents.core.permissions import may_change_item
 from relayagents.core.projections import apply as project
 from relayagents.core.projections import item_owner
@@ -67,6 +68,13 @@ async def _authorize(session: AsyncSession, event: Event, user_id: str) -> None:
             raise HTTPException(403, "publish an action item for yourself, or leave it unassigned")
         if await session.get(ActionItemRow, p.item_id) is not None:
             raise HTTPException(409, f"action item {p.item_id} already exists")
+    elif isinstance(p, DecisionMade):
+        if p.supersedes is not None:
+            raise HTTPException(403, "only extraction may supersede a decision (ADR-0005)")
+        if set(p.decided_by) - {user_id}:
+            raise HTTPException(403, "decided_by may name only you; leave it empty otherwise")
+        if await session.get(DecisionRow, p.decision_id) is not None:
+            raise HTTPException(409, f"decision {p.decision_id} already exists")
 
 
 class AppendIn(BaseModel):

@@ -1,6 +1,6 @@
 # ADR-0013: A meeting's decisions belong to the team; diarization is optional
 
-**Status:** accepted · 2026-11-23
+**Status:** accepted · 2026-11-23 · amended 2026-12-25: a caller may name only themselves in `decided_by`
 
 ## Context
 
@@ -28,8 +28,10 @@ in a meeting is usually the group's, even when one person says it out loud.
    `meeting_id`, `meeting_title`, and an `attribution` string such as
    `Team decision in meeting "Retrieval sync"`, and returns no `decided_by` for a meeting's
    decision, including older events whose `decided_by` was guessed from speaker labels.
-3. **`decided_by` stays in the event schema** for deciders a caller names when it publishes a
-   decision through `POST /v1/events`. Old events still replay unchanged.
+3. **`decided_by` stays in the event schema** for a caller who publishes their own decision
+   through `POST /v1/events`. They may name only themselves: the `decisions` tool shows the names
+   as `Decided by ...`, so anyone else's would be a claim about them. Old events still replay
+   unchanged.
 4. **Owners must be participants.** An extracted assignee or `asked_of` that is not one of the
    meeting's participants, such as a speaker label or an invented name, is dropped, so an item is
    never routed to someone who does not exist.
