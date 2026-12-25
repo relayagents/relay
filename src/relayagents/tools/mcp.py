@@ -7,6 +7,7 @@ from typing import Any
 from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError as MCPToolError
 from mcp.types import ToolAnnotations
 from pydantic import AnyHttpUrl
 
@@ -40,7 +41,10 @@ def _principal() -> Principal:
 def _make_tool(spec: ToolSpec, services: Services) -> Any:
     async def impl(**kwargs: Any) -> Any:
         ctx = ToolContext(principal=_principal(), services=services, transport="mcp")
-        return await invoke(spec, ctx, kwargs)
+        try:
+            return await invoke(spec, ctx, kwargs)
+        except ToolError as exc:  # the SDK passes on the text of its own ToolError only
+            raise MCPToolError(str(exc)) from exc
 
     impl.__name__ = spec.name
     impl.__doc__ = spec.description

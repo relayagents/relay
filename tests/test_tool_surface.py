@@ -140,6 +140,26 @@ async def test_rest_and_mcp_return_the_same_thing(app, client: httpx.AsyncClient
     assert mcp_events[0]["actor"] == {"kind": "agent", "id": "grace.claude-code"}
 
 
+async def test_mcp_says_why_a_call_was_refused(app, team) -> None:  # type: ignore[no-untyped-def]
+    async with (
+        app.state.mcp.session_manager.run(),
+        httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=app),
+            base_url="http://testserver",
+            headers=auth(team["ada"]["agent"]),
+        ) as http,
+        streamable_http_client("http://testserver/mcp", http_client=http) as (read, write, *_),
+        ClientSession(read, write) as session,
+    ):
+        await session.initialize()
+        for tool, arguments, reason in (
+            ("report", {"text": "done", "item_id": "nope"}, "no such action item: nope"),
+            ("suggest", {"repo": "a/b", "paths": []}, "at least 1 item"),
+        ):
+            res = await session.call_tool(tool, arguments)
+            assert res.is_error and reason in str(res.content), (tool, res.content)
+
+
 async def test_mcp_rejects_bad_token(app) -> None:  # type: ignore[no-untyped-def]
     async with (
         app.state.mcp.session_manager.run(),
