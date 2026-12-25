@@ -708,6 +708,37 @@ async def test_raw_events_cannot_change_a_teammates_item(
     assert r.status_code == 201, r.text
 
 
+async def _publish(
+    client: httpx.AsyncClient, tok: str, thread_id: str | None = None, **payload: object
+) -> httpx.Response:
+    body = {"payload": payload, "thread_id": thread_id}
+    return await client.post("/v1/events", json=body, headers=auth(tok))
+
+
+@pytest.mark.parametrize("kind", ["human", "agent"])
+async def test_raw_events_cannot_name_an_item_that_does_not_exist(
+    client: httpx.AsyncClient, services, team, kind: str
+) -> None:  # type: ignore[no-untyped-def]
+    # #62: the log is append-only, so an event about a missing item could never be taken back, and
+    # standups and recall went on counting it.
+    tok = team["linus"][kind]
+    before = await _non_audit_events(services)
+    for payload in (
+        {"type": "report.posted", "text": "done"},
+        {"type": "action_item.updated", "status": "blocked"},
+        {"type": "action_item.closed"},
+    ):
+        for missing in ("item_nope", ""):
+            r = await _publish(client, tok, item_id=missing, **payload)
+            assert r.status_code == 404 and "no such action item" in r.json()["detail"], r.text
+    assert await _non_audit_events(services) == before
+    # a report about no item in particular, or about anyone's existing item, stays allowed
+    await _create_item(client, team["ada"]["human"], "item_real", "grace")
+    for named in ({}, {"item_id": "item_real"}):
+        r = await _publish(client, tok, type="report.posted", text="helped out", **named)
+        assert r.status_code == 201, r.text
+
+
 async def test_published_questions_do_not_make_you_a_participant(
     client: httpx.AsyncClient, services, team
 ) -> None:  # type: ignore[no-untyped-def]

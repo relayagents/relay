@@ -32,6 +32,11 @@ Rules that keep an agent from escalating to its human:
   `POST /v1/events`), which includes handing it to someone else. Anyone can report progress on
   it, and anyone can change an unassigned item. An item whose assignee is blank or is not a user
   here (a misspelled name from a meeting) counts as unassigned.
+- `POST /v1/events` is no way around the tools. It accepts only the types in
+  [data-model.md](data-model.md), and checks each event before appending it, because the log
+  cannot take one back:
+  - A report on an item, or a change to one, must name an item that exists (404). A report about no
+    item is fine.
 - `ask` and a new A2A `message/send` can name an existing thread only when the caller takes part in
   that conversation: they or their agents spoke in it, it was addressed to them, or it is about an
   item assigned to them.

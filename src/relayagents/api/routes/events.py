@@ -6,9 +6,16 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import AfterValidator, BaseModel
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from relayagents.api.auth import events_read_principal, events_write_principal, get_services
-from relayagents.core.events import EVENT_TYPES, ActionItemClosed, ActionItemUpdated, Event
+from relayagents.core.events import (
+    EVENT_TYPES,
+    ActionItemClosed,
+    ActionItemUpdated,
+    Event,
+    ReportPosted,
+)
 from relayagents.core.indexing import index_later
 from relayagents.core.models import ActionItemRow
 from relayagents.core.permissions import may_change_item
@@ -32,6 +39,27 @@ PUBLISHABLE_TYPES: frozenset[str] = frozenset(
         "decision.made",
     }
 )
+
+
+async def _authorize(session: AsyncSession, event: Event, user_id: str) -> None:
+    """Refuse an event the tools would not have written for this user (docs/permissions.md).
+
+    The one check for every publishable type. It runs before anything is appended, because the
+    log cannot take an event back.
+    """
+    p = event.payload
+    if isinstance(p, ActionItemUpdated | ActionItemClosed | ReportPosted) and p.item_id is not None:
+        # A change locks the item, so a concurrent reassignment cannot land between this check and
+        # the change. Anyone may report on any item, so a report does not.
+        changes = not isinstance(p, ReportPosted)
+        item = await session.get(ActionItemRow, p.item_id, with_for_update=changes)
+        if item is None:
+            raise HTTPException(404, f"no such action item: {p.item_id}")
+        owner = await item_owner(session, item)
+        if changes and not may_change_item(owner, user_id):
+            raise HTTPException(
+                403, f"action item {item.id} is assigned to {owner}; only they can change it"
+            )
 
 
 class AppendIn(BaseModel):
@@ -73,18 +101,7 @@ async def append_event(
     except Exception as exc:
         raise HTTPException(422, str(exc)) from exc
     async with services.db.session() as session:
-        if isinstance(event.payload, ActionItemUpdated | ActionItemClosed):
-            # locked, so a concurrent reassignment cannot land between this check and the change
-            item = await session.get(ActionItemRow, event.payload.item_id, with_for_update=True)
-            if item is None:
-                raise HTTPException(404, f"no such action item: {event.payload.item_id}")
-            owner = await item_owner(session, item)
-            if not may_change_item(owner, principal.user_id):
-                raise HTTPException(
-                    403,
-                    f"action item {event.payload.item_id} is assigned to {owner}; "
-                    "only they can change it",
-                )
+        await _authorize(session, event, principal.user_id)
         await EventStore(session).append(event)
         await project(session, event)
         await session.commit()
