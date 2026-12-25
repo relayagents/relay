@@ -156,7 +156,8 @@ def transitions(
     fields = current.model_dump()
     changes: list[PullSnapshot] = []
     if current.closed_at:
-        if current.closed_at <= start or (old and old.closed_at == current.closed_at):
+        # Closed before watching began, and never seen open: no news.
+        if (current.closed_at <= start) if not old else (old.closed_at == current.closed_at):
             return []
         if not old and pr.created_at > start and not current.draft:
             changes.append(PullOpened(**{**fields, "closed_at": None}))

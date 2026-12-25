@@ -161,6 +161,19 @@ async def test_existing_and_older_pull_requests_are_not_backfilled(services, mem
     assert not services.chat.dms  # they shared src/x before Relay watched
 
 
+async def test_a_pull_request_closed_in_the_second_watching_began(services, members) -> None:
+    # GitHub's times have no fraction, so this one seems to have closed before Relay started. It was
+    # open then, and must not stay open forever.
+    start = START.replace(microsecond=500_000)
+    await poll(services, Host(pull(1, "ada-gh", "src/x", created=-5)), REPO, now=start)
+    when = start.replace(microsecond=0)
+    gone = closed(1, "ada-gh", 0).model_copy(update={"closed_at": when, "updated_at": when})
+    await poll(services, Host(gone), REPO, now=minute(5))
+    assert await types(services) == ["pr.closed"] and not await open_paths(services)
+    await poll(services, Host(gone), REPO, now=minute(6))
+    assert await types(services) == ["pr.closed"]
+
+
 async def test_reopening_and_going_back_to_draft(services, members) -> None:
     await poll(services, Host(), REPO, now=START)
     steps = [
