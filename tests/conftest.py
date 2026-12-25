@@ -23,6 +23,14 @@ from relayagents.tools.context import Services
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 
 
+@pytest.fixture(autouse=True)
+def _no_inherited_git_repository(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Git exports GIT_DIR to hooks and `rebase --exec`. Tests that run `git init` in a temporary
+    folder would then change the real repository's config instead."""
+    for name in [n for n in os.environ if n.startswith("GIT_")]:
+        monkeypatch.delenv(name)
+
+
 @pytest.fixture
 def settings(tmp_path: Path) -> Settings:
     return Settings(
