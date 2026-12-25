@@ -186,7 +186,9 @@ async def test_opened_and_merged_between_two_polls(services, members) -> None:
 @pytest.mark.parametrize(
     "pr, recorded",
     [
-        (pull(1, "ada-gh", "x", created=-5), "pr.updated"),  # reopened after watching began
+        # Closed when watching began, or it would be in the baseline, so it was reopened.
+        (pull(1, "ada-gh", "x", created=-5), "pr.opened"),
+        (pull(1, "ada-gh", "x", created=-5, draft=True), "pr.updated"),
         (
             closed(1, "ada-gh", 3, merged=True).model_copy(update={"created_at": minute(-5)}),
             "pr.merged",
@@ -194,7 +196,7 @@ async def test_opened_and_merged_between_two_polls(services, members) -> None:
         (closed(1, "ada-gh", 3).model_copy(update={"draft": True}), "pr.closed"),
     ],
 )
-async def test_only_a_new_and_ready_pull_request_opens(services, members, pr, recorded) -> None:
+async def test_how_an_unknown_pull_request_is_recorded(services, members, pr, recorded) -> None:
     await poll(services, Host(), REPO, now=START)
     await poll(services, Host(pr), REPO, now=minute(5))
     assert await types(services) == [recorded]

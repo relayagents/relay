@@ -100,7 +100,9 @@ class GitHub:
         very large ones. That must not stop the rest of the repository."""
         try:
             files = self._items(f"{repo}/pulls/{number}/files")
-            return sorted({file["filename"] async for file in files})
+            # A renamed file counts under both names: someone else may be editing the old one.
+            names = {file.get(k) async for file in files for k in ("filename", "previous_filename")}
+            return sorted(filter(None, names))
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code == 401:
                 raise  # the token expired: nothing else will work either

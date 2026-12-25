@@ -162,10 +162,9 @@ def transitions(
             changes.append(PullOpened(**{**fields, "closed_at": None}))
         changes.append((PullMerged if pr.merged_at else PullClosed)(**fields))
     elif not old or old.closed_at or (old.draft and not current.draft):
-        # Drafts have paths for overlap but no opening until first seen ready.
-        # An old PR missing from the baseline may have reopened between polls.
-        ready = not current.draft and (old is not None or pr.created_at > start)
-        changes.append((PullOpened if ready else PullUpdated)(**fields))
+        # Drafts have paths for overlap but no opening until first seen ready. One created before
+        # watching began and not in the baseline was closed then, so it has reopened.
+        changes.append((PullUpdated if current.draft else PullOpened)(**fields))
     elif old.paths != current.paths or old.draft != current.draft:
         changes.append(PullUpdated(**fields))
     return changes

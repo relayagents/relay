@@ -33,7 +33,8 @@ mode = "dm"               # "off" stops overlap detection and its messages
 ignore = ["generated/"]   # replaces the default list below; [] ignores nothing
 ```
 
-Files that match `ignore` never count as shared. The patterns are CODEOWNERS patterns. Without an
+Files that match `ignore` never count as shared. The patterns are CODEOWNERS patterns. A renamed
+file counts under its old name too. Without an
 `ignore` list Relay leaves out lockfiles:
 
 - `*.lock` (uv, Poetry, Cargo, Yarn, Bundler, Composer, Bun, CocoaPods, Nix and others)

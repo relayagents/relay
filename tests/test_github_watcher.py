@@ -87,6 +87,14 @@ async def test_changes_paginated_and_inclusive() -> None:
     assert [(p.number, p.paths) for p in changes.pulls] == [(1, ["a", "z"]), (2, ["a", "z"])]
 
 
+async def test_a_renamed_file_counts_under_both_names() -> None:
+    """Someone else may still be editing it under the old one."""
+    renamed = {"filename": "new.py", "previous_filename": "old.py", "status": "renamed"}
+    files = httpx.Response(200, json=[renamed, {"filename": "a"}])
+    changes = await read(github(item(1), files=lambda _: files))
+    assert changes.pulls[0].paths == ["a", "new.py", "old.py"]
+
+
 async def test_a_closed_pull_request_needs_no_further_request() -> None:
     """Closing without merging once asked /issues/{n} for who closed it. The documented token may
     not read issues, so that one 403 stopped the repository for good. The files are not read
