@@ -22,6 +22,7 @@ A token never mints a broader token than itself. Tokens minted with a token (`PO
 Rules that keep an agent from escalating to its human:
 
 - Only a **human** token can mint tokens (`POST /v1/tokens`), revoke them, change identity bindings or posting mode (`PATCH /v1/me`), resolve approvals, or act as admin. An admin's agent token is not an admin.
+- Only the person who uploaded a meeting, or an admin, can retry it (`relay meeting retry`, `POST /v1/meetings/{id}/retry`), and only with a human token: a retry can post to Slack again.
 - `POST /v1/users` refuses an existing user (409) unless `reissue=true`; re-issuing is logged as `token.issued` with `issued_via=admin`.
 - The login device flow is approved only by the account owner in Slack or by an admin on the node; an unmapped Slack clicker is refused. One pending request per user per minute, and the DM asks the user to compare the code shown in their terminal.
 - `slack_user_id` is unique across users, and changing it emits `user.updated`.

@@ -2,17 +2,22 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
+from arq.constants import result_key_prefix
 
 from relayagents.core.models import MeetingRow
-from relayagents.core.queue import INGEST_QUEUE, WORKER_QUEUE
+from relayagents.core.queue import INGEST_QUEUE, LIMIT_MARGIN_S, WORKER_QUEUE, time_limit
+from relayagents.core.store import EventStore
+from relayagents.ingest import worker as ingest_worker
 from relayagents.ingest.worker import transcribe_meeting
 from relayagents.tools.context import Services
+from relayagents.workers import jobs
 from relayagents.workers.jobs import extract_meeting, requeue_stale_meetings
 from relayagents.workers.main import WorkerSettings
 
@@ -25,7 +30,8 @@ class ArqLikeQueue:
     means the pool's default queue, which inside a worker is that worker's own queue."""
 
     def __init__(self, held: set[str] | None = None, default_queue: str = WORKER_QUEUE) -> None:
-        self.held = set(held or ())
+        self.held = set(held or ())  # queued or running
+        self.results: set[str] = set()  # finished; arq keeps the result for an hour
         self.default_queue = default_queue
         self.jobs: list[tuple[str, tuple[Any, ...], str | None, str | None]] = []
 
@@ -37,12 +43,22 @@ class ArqLikeQueue:
         _queue_name: str | None = None,
         **_: Any,
     ) -> object | None:
-        if _job_id is not None and _job_id in self.held:
+        if _job_id is not None and (
+            _job_id in self.held or f"{result_key_prefix}{_job_id}" in self.results
+        ):
             return None
         if _job_id is not None:
             self.held.add(_job_id)
         self.jobs.append((function, args, _job_id, _queue_name or self.default_queue))
         return object()
+
+    async def delete(self, *keys: str) -> None:
+        self.results.difference_update(keys)
+
+    def finish(self, job_id: str) -> None:
+        """The job ended, by returning or by raising."""
+        self.held.discard(job_id)
+        self.results.add(f"{result_key_prefix}{job_id}")
 
 
 async def _add_meeting(
@@ -107,6 +123,18 @@ async def test_sweeper_leaves_meetings_whose_job_arq_still_holds(services: Servi
 
     assert [j[0:2] for j in queue.jobs] == [("extract_meeting", ("mtg_lost",))]
     assert result["requeued"] == ["mtg_lost"]
+
+
+async def test_a_kept_result_does_not_block_a_queued_meeting(services: Services) -> None:
+    """arq keeps a finished job's result under the job's id for an hour, and ``enqueue_job`` is a
+    no-op until it expires. A ``queued`` meeting whose job has ended still needs a new one."""
+    await _add_meeting(services, "mtg_again", "queued", transcript_path="/t.json")
+    queue = ArqLikeQueue(held={"extract_meeting:mtg_again"})
+    queue.finish("extract_meeting:mtg_again")
+
+    result = await requeue_stale_meetings({"services": services, "redis": queue})
+
+    assert result["requeued"] == ["mtg_again"] and len(queue.jobs) == 1
 
 
 async def test_upload_enqueues_under_the_id_the_sweeper_uses(
@@ -211,6 +239,8 @@ async def test_failed_handoff_leaves_the_meeting_for_the_sweeper(
         async def enqueue_job(self, *args: Any, **kwargs: Any) -> None:
             raise ConnectionError("redis unavailable")
 
+        delete = enqueue_job
+
     audio = tmp_path / "mtg_handoff" / "audio.wav"
     audio.parent.mkdir()
     audio.write_bytes(b"RIFF0000WAVE")
@@ -298,11 +328,11 @@ async def test_a_queued_meeting_with_a_transcript_is_not_transcribed_again(
     assert transcriber.calls == 0 and queue.jobs == []
 
 
-async def test_arq_retrying_a_timed_out_transcription_still_runs_it(
+async def test_arq_retrying_an_interrupted_transcription_still_runs_it(
     services: Services, tmp_path: Path
 ) -> None:
-    """arq cancels a job past job_timeout and retries it with job_try > 1; the cancelled run
-    left the meeting `transcribing`, and the retry must reclaim it."""
+    """arq cancels a running job when its worker shuts down and retries it with job_try > 1; the
+    cancelled run left the meeting `transcribing`, and the retry must reclaim it."""
     await _audio_meeting(services, tmp_path, "mtg_slow", "transcribing")
     transcriber, queue = CountingTranscriber(), ArqLikeQueue(default_queue=INGEST_QUEUE)
 
@@ -356,6 +386,28 @@ async def test_a_second_ticket_backs_off_while_extraction_runs(services: Service
     assert services.chat.posts == []  # type: ignore[union-attr]
 
 
+async def test_a_failure_after_the_extraction_committed_leaves_the_meeting_done(
+    services: Services,
+    team,  # type: ignore[no-untyped-def]
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its decisions are recorded and posted. Marked ``failed``, it could be retried, and that would
+    record and post them a second time."""
+
+    async def broken(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("index unavailable")
+
+    await _meeting_with_transcript(services, "mtg_late", "queued")
+    await _add_meeting(services, "mtg_other", "extracting", transcript_path="/t.json")
+    monkeypatch.setattr("relayagents.workers.jobs._index", broken)
+
+    with pytest.raises(RuntimeError, match="index unavailable"):
+        await extract_meeting({"services": services}, "mtg_late")
+
+    assert await _status(services, "mtg_late") == "done"
+    assert await _status(services, "mtg_other") == "extracting"
+
+
 async def test_arq_retrying_a_crashed_extraction_still_runs_it(services: Services, team) -> None:  # type: ignore[no-untyped-def]
     """A worker that died mid-job leaves the meeting ``extracting``; arq re-runs the same job with
     ``job_try`` > 1, and that retry must go through."""
@@ -364,3 +416,105 @@ async def test_arq_retrying_a_crashed_extraction_still_runs_it(services: Service
     result = await extract_meeting({"services": services, "job_try": 2}, "mtg_retry")
 
     assert result["dispatch"]["summary_posted"] is True
+
+
+async def test_a_transcription_over_the_time_limit_fails_the_meeting(
+    services: Services, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """arq ends a job at its own limit without telling it apart from a shutdown, which would leave
+    the meeting `transcribing` forever. The job has to stop itself first and say why."""
+
+    async def too_slow() -> None:
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(ingest_worker, "JOB_TIMEOUT_S", LIMIT_MARGIN_S + 0.05)
+    await _audio_meeting(services, tmp_path, "mtg_long", "queued")
+    queue = ArqLikeQueue(default_queue=INGEST_QUEUE)
+    ctx = {"db": services.db, "transcriber": CountingTranscriber(too_slow), "redis": queue}
+
+    with pytest.raises(TimeoutError):
+        await transcribe_meeting(ctx, "mtg_long")
+
+    async with services.db.session() as session:
+        meeting = await session.get(MeetingRow, "mtg_long")
+        assert meeting is not None
+        assert (meeting.status, queue.jobs) == ("failed", [])
+        assert "time limit" in (meeting.error or "")
+
+    # Its thread works on, so the process has to end. arq calls this once the job is recorded.
+    exits: list[int] = []
+    monkeypatch.setattr(ingest_worker.os, "_exit", exits.append)
+    after_job_end = vars(ingest_worker.WorkerSettings)["after_job_end"]
+    await after_job_end({**ctx, "out_of_time": False})
+    assert exits == []
+    await after_job_end(ctx)
+    assert exits == [1]
+
+
+async def test_the_ingest_worker_stays_up_after_an_ordinary_failure(
+    services: Services, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def broken() -> None:
+        raise RuntimeError("unreadable audio")
+
+    exits: list[int] = []
+    monkeypatch.setattr(ingest_worker.os, "_exit", exits.append)
+    await _audio_meeting(services, tmp_path, "mtg_bad", "queued")
+    ctx = {"db": services.db, "transcriber": CountingTranscriber(broken), "redis": ArqLikeQueue()}
+
+    with pytest.raises(RuntimeError):
+        await transcribe_meeting(ctx, "mtg_bad")
+    await vars(ingest_worker.WorkerSettings)["after_job_end"](ctx)
+
+    assert exits == []
+
+
+async def test_an_extraction_over_the_time_limit_fails_the_meeting(
+    services: Services, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class TooSlow:
+        async def extract(self, *_: object, **__: object):
+            await asyncio.sleep(30)
+            yield
+
+    monkeypatch.setattr(jobs, "JOB_TIMEOUT_S", LIMIT_MARGIN_S + 0.05)
+    monkeypatch.setattr(jobs, "make_extractor", lambda _: TooSlow())
+    await _audio_meeting(
+        services,
+        tmp_path,
+        "mtg_deep",
+        "queued",
+        transcript_path=str(FIXTURES / "transcript_sample.json"),
+    )
+
+    with pytest.raises(TimeoutError):
+        await extract_meeting({"services": services}, "mtg_deep")
+
+    async with services.db.session() as session:
+        meeting = await session.get(MeetingRow, "mtg_deep")
+        assert meeting is not None
+        assert meeting.status == "failed" and "time limit" in (meeting.error or "")
+        assert not await EventStore(session).query(thread_id="mtg_deep")
+
+
+async def test_loading_the_transcript_counts_toward_the_time_limit(
+    services: Services, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def too_slow(*_: object) -> None:
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(jobs, "JOB_TIMEOUT_S", LIMIT_MARGIN_S + 0.05)
+    monkeypatch.setattr(jobs, "_load_transcript", too_slow)
+    await _add_meeting(services, "mtg_load", "queued", transcript_path="/t.json")
+
+    with pytest.raises(TimeoutError, match="time limit"):
+        async with asyncio.timeout(5):
+            await extract_meeting({"services": services}, "mtg_load")
+
+    assert await _status(services, "mtg_load") == "failed"
+
+
+async def test_a_timeout_from_inside_a_job_keeps_its_own_message() -> None:
+    with pytest.raises(TimeoutError, match="the model did not answer"):
+        async with time_limit(3600):
+            raise TimeoutError("the model did not answer")

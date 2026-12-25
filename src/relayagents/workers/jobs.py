@@ -14,7 +14,7 @@ from relayagents.core.models import MeetingRow
 from relayagents.core.projections import apply as project
 from relayagents.core.projections import distinct_topics, list_decisions
 from relayagents.core.protocols import ExtractionContext, RecentDecision, Transcript
-from relayagents.core.queue import enqueue_meeting_job
+from relayagents.core.queue import enqueue_meeting_job, next_meeting_job, time_limit
 from relayagents.core.store import EventStore, rows_matched
 from relayagents.tools.context import Services
 from relayagents.workers import pm
@@ -23,6 +23,8 @@ from relayagents.workers.extraction import make_extractor
 from relayagents.workers.standup import run_due_standups
 
 log = structlog.get_logger()
+
+JOB_TIMEOUT_S = 1800
 
 
 async def extract_meeting(ctx: dict[str, Any], meeting_id: str) -> dict[str, Any]:
@@ -47,8 +49,8 @@ async def extract_meeting(ctx: dict[str, Any], meeting_id: str) -> dict[str, Any
             log.warning("meeting.extract_skipped", meeting_id=meeting_id, status=meeting.status)
             return {"meeting_id": meeting_id, "skipped": meeting.status}
     try:
-        transcript = await _load_transcript(services, meeting_id)
-        async with services.db.session() as session:
+        async with time_limit(JOB_TIMEOUT_S), services.db.session() as session:
+            transcript = await _load_transcript(services, meeting_id)
             store = EventStore(session)
             existing = await store.query(
                 types=["transcript.segment"], thread_id=meeting_id, limit=1
@@ -97,12 +99,15 @@ async def extract_meeting(ctx: dict[str, Any], meeting_id: str) -> dict[str, Any
         )
         return {"meeting_id": meeting_id, "events": [e.id for e in events], "dispatch": dispatched}
     except Exception as exc:
+        # Only from `extracting`: if the commit above went through, the meeting is done, and marking
+        # it failed would invite a retry that records and posts everything a second time.
         async with services.db.session() as session:
-            meeting = await session.get(MeetingRow, meeting_id)
-            if meeting is not None:
-                meeting.status = "failed"
-                meeting.error = f"{type(exc).__name__}: {exc}"
-                await session.commit()
+            await session.execute(
+                update(MeetingRow)
+                .where(MeetingRow.id == meeting_id, MeetingRow.status == "extracting")
+                .values(status="failed", error=f"{type(exc).__name__}: {exc}")
+            )
+            await session.commit()
         raise
 
 
@@ -114,8 +119,8 @@ async def requeue_stale_meetings(ctx: dict[str, Any]) -> dict[str, Any]:
 
     ``transcribing``/``extracting`` are left alone: those statuses mean a job is running, and a run
     advances the meeting itself even if Redis loses its key. Re-driving one would race that run
-    and dispatch twice. A meeting stays stuck only if Redis and the running worker are both lost
-    mid-job (#22)."""
+    and dispatch twice. A meeting stays stuck there only if Redis and the running worker are both lost
+    mid-job; ``relay meeting retry --force`` is for a person who knows the run is dead (#22)."""
     services: Services = ctx["services"]
     async with services.db.session() as session:
         rows = (
@@ -127,7 +132,7 @@ async def requeue_stale_meetings(ctx: dict[str, Any]) -> dict[str, Any]:
         ).all()
     requeued = []
     for meeting_id, transcript_path in rows:
-        job = "extract_meeting" if transcript_path else "transcribe_meeting"
+        job = next_meeting_job(transcript_path)
         if await enqueue_meeting_job(ctx["redis"], job, meeting_id):
             log.warning("meeting.requeued", meeting_id=meeting_id, job=job)
             requeued.append(meeting_id)
