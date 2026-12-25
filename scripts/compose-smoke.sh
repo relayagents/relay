@@ -10,6 +10,7 @@ compose() {
     # Ignore the developer's .env, compose overrides, model keys and Slack settings.
     env -i HOME="$HOME" PATH="$PATH" DOCKER_CONFIG="${DOCKER_CONFIG:-$HOME/.docker}" \
         DOCKER_HOST="${DOCKER_HOST:-}" DOCKER_CONTEXT="${DOCKER_CONTEXT:-}" \
+        DOCKER_TLS_VERIFY="${DOCKER_TLS_VERIFY:-}" DOCKER_CERT_PATH="${DOCKER_CERT_PATH:-}" \
         POSTGRES_PASSWORD=smoke REDIS_PASSWORD=smoke RELAY_IMAGE="$image" \
         RELAY_EXTRACTION_MODEL=keyword RELAY_EMBEDDING_MODEL= \
         docker compose -p "$project" --env-file /dev/null \
