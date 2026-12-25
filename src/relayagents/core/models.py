@@ -1,8 +1,8 @@
 """SQLAlchemy tables.
 
-``events`` is the log. ``action_items`` and ``decisions`` are projections (rebuildable). The
-rest is operational state that is not derivable from events (credentials, agent registry,
-delivery bookkeeping).
+``events`` is the log. ``action_items``, ``decisions``, ``pull_requests`` and ``pr_overlaps`` are
+projections (rebuildable). The rest is operational state that is not derivable from events
+(credentials, agent registry, delivery bookkeeping).
 """
 
 from __future__ import annotations
@@ -245,3 +245,35 @@ class DecisionRow(Base):
     supersedes: Mapped[str | None] = mapped_column(String(40), nullable=True)
     superseded_by: Mapped[str | None] = mapped_column(String(40), nullable=True)
     source_event_id: Mapped[str] = mapped_column(String(40))
+
+
+class PullCursorRow(Base):
+    """How far a repository has been read. The open pull requests of the first poll have no events;
+    ``baseline`` keeps each one until a change replaces it."""
+
+    __tablename__ = "pr_cursors"
+    repo: Mapped[str] = mapped_column(String(160), primary_key=True)
+    started_at: Mapped[datetime] = mapped_column(TZDateTime)
+    checked_at: Mapped[datetime] = mapped_column(TZDateTime)
+    baseline: Mapped[dict[str, Any]] = mapped_column(JSON)
+
+
+class PullRequestRow(Base):
+    __tablename__ = "pull_requests"
+    repo: Mapped[str] = mapped_column(String(160), primary_key=True)
+    number: Mapped[int] = mapped_column(Integer, primary_key=True)
+    is_open: Mapped[bool] = mapped_column(Boolean)
+    snapshot: Mapped[dict[str, Any]] = mapped_column(JSON)
+    last_event_id: Mapped[str] = mapped_column(String(40))
+
+    __table_args__ = (Index("ix_pull_requests_open", "repo", "is_open"),)
+
+
+class OverlapRow(Base):
+    """A pair of pull requests that was announced, so that it is never announced again."""
+
+    __tablename__ = "pr_overlaps"
+    repo: Mapped[str] = mapped_column(String(160), primary_key=True)
+    first: Mapped[int] = mapped_column(Integer, primary_key=True)
+    second: Mapped[int] = mapped_column(Integer, primary_key=True)
+    event_id: Mapped[str] = mapped_column(String(40))

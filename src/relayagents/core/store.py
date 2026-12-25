@@ -28,8 +28,11 @@ _TEXT_FIELDS = (
 
 # Bookkeeping, not team memory: these never enter keyword search or get an embedding. A
 # suggestion's one-line summary would otherwise crowd reports and decisions out of `recall` on
-# every pull request, and cost an embedding call each time.
-_UNINDEXED_TYPES = frozenset({"suggestion.made"})
+# every pull request, and cost an embedding call each time. On a public repository a stranger
+# writes a pull request's title, and `recall` puts what it finds in every teammate's agent.
+_UNINDEXED_TYPES = frozenset(
+    {"suggestion.made", "pr.opened", "pr.updated", "pr.closed", "pr.merged"}
+)
 
 
 def flatten_text(event: Event) -> str:

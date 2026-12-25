@@ -98,6 +98,9 @@ services:
     command: ["workers"]
     environment:
       <<: [*relay-env, *team-keys]
+      RELAY_GITHUB_REPOSITORIES: ${RELAY_GITHUB_REPOSITORIES:-}
+      RELAY_GITHUB_WATCH_TOKEN: ${RELAY_GITHUB_WATCH_TOKEN:-}
+      RELAY_GITHUB_INTERVAL_MINUTES: ${RELAY_GITHUB_INTERVAL_MINUTES:-5}
       RELAY_SLACK_BUTTONS: ${SLACK_APP_TOKEN:+true}   # relay-api holds Socket Mode and handles the clicks on what workers post
     volumes:
       - relaydata:/var/lib/relay

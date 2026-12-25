@@ -9,6 +9,7 @@ Every external system sits behind a `typing.Protocol` in `src/relayagents/core/p
 | `Extractor` — `extract(transcript, meeting_id, participants, context)` | `workers/extraction.LLMExtractor` (Pydantic AI structured output; reuses known topics and sets `supersedes` from the `ExtractionContext`) | `KeywordExtractor` (deterministic, offline) |
 | `OfficeSuite` — `search_documents`, `read_document`, `upcoming_meetings` | `connectors/workspace.WorkspaceMCP` (MCP client to `workspace-mcp`, per-user OAuth 2.1) | Microsoft 365 via a Graph MCP server (v2) |
 | `ChatApp` — `post`, `dm`, `update` | `connectors/slack.SlackChatApp` (one app, Socket Mode) | Discord, Mattermost; `RecordingChatApp` for tests |
+| `CodeHost` — `changes(repo, since)` | `connectors/github/watcher.GitHub` (worker-only read access to PRs and policy) | other hosts with timestamped updates and changed paths |
 | `IssueTracker` — `create_issue`, `list_issues` | `connectors/github.GhIssueTracker` (`gh` with `GH_TOKEN` per user) | Linear, GitLab |
 | `CodingAgent` — `run(prompt, workdir, env, timeout)` | `connectors/coding_agents.CliCodingAgent` for `claude -p`, `codex exec`, `opencode run`, local or in the sandbox image | any headless CLI |
 

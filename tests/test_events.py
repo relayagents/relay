@@ -85,6 +85,19 @@ SAMPLES: dict[str, ev.Payload] = {
     "agent.registered": ev.AgentRegistered(
         agent_id="ada.claude-code", user_id="ada", harness="claude-code"
     ),
+    **{
+        cls.model_fields["type"].default: cls(
+            repo="team/repo",
+            number=1,
+            author="ada",
+            title="Fix",
+            paths=["app.py"],
+            draft=False,
+            updated_at=NOW,
+        )
+        for cls in (ev.PullOpened, ev.PullUpdated, ev.PullClosed, ev.PullMerged)
+    },
+    "overlap.detected": ev.OverlapDetected(repo="team/repo", first=1, second=2, paths=["app.py"]),
     "suggestion.made": ev.SuggestionMade(
         repo="relayagents/relay",
         pr=7,
@@ -105,7 +118,7 @@ SAMPLES: dict[str, ev.Payload] = {
 
 def test_every_type_has_a_sample() -> None:
     assert set(SAMPLES) == set(EVENT_TYPES) == set(PAYLOAD_TYPES)
-    assert len(EVENT_TYPES) == 21
+    assert len(EVENT_TYPES) == 26
 
 
 @pytest.mark.parametrize("etype", EVENT_TYPES)

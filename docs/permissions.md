@@ -8,10 +8,11 @@ Relay's rule: **agents act under their human's own tokens, external writes need 
 |---|---|---|---|
 | Relay human token | the person (CLI) | `human:<user>` | `relay login` (Slack-approved device flow) or `relay add-user` |
 | Relay agent token | that person's coding agent, per project | `agent:<user>.<harness>` | `relay setup-agent`, `POST /v1/tokens` |
+| GitHub watcher token | `relay-workers` only, `RELAY_GITHUB_WATCH_TOKEN` | read-only access to pull requests and contents of the watched repositories | the node's operator creates it ([pr-watcher.md](pr-watcher.md)) |
 | GitHub token | the person's agent environment (`GH_TOKEN`) | the person, via `gh` | the person creates it; Relay never stores it |
 | Google OAuth grant | `workspace-mcp` per user | the person | OAuth consent in the browser; Relay never sees it |
 | Team model key | workers only | Relay extraction/embeddings | `.env` (`TEAM_*_API_KEY`) |
-| Slack tokens | `relay-api` | the Relay app | `.env` |
+| Slack tokens | `relay-api` (bot and app), workers (bot) | the Relay app | `.env` |
 
 Tokens are opaque (`rly_...`), stored as SHA-256 with an optional pepper, expire after `RELAY_TOKEN_TTL_DAYS`, and can be revoked (`DELETE /v1/tokens/{id}`). Every event records the actor the token was bound to, so an agent can never be mistaken for its human in the log.
 
@@ -42,6 +43,7 @@ Rules that keep an agent from escalating to its human:
 | `slack.post.as_agent` | auto | attributed "posted by X's agent"; channel ids only, never a user or DM id |
 | `slack.post.as_user` | forbid | never impersonate a human |
 | `slack.dm.other` | approve | |
+| `slack.dm.overlap` | auto | the watcher telling an author about pull requests that change the same files; each pair once, and the repository's policy can turn it off |
 | `github.issue.create` | approve | |
 | `github.issue.comment` | approve | |
 | `github.pr.create` | approve | |

@@ -48,6 +48,12 @@ One Slack app per workspace, over Socket Mode, so the node needs no public URL (
 5. Put the three in `.env` and run `docker compose up -d`. `relay-api` logs `slack.socket_mode.connected`.
 6. Each person links their Slack account, so approvals and DMs reach them: in Slack, **Profile → ⋮ → Copy member ID**, then `relay me --slack-user-id U...` (or `--slack-user-id` on `scripts/add-user.sh`).
 
+### Watch GitHub pull requests (optional)
+
+[The PR watcher](docs/pr-watcher.md) tells authors in Slack when their pull requests change the
+same files, and puts pull requests in standups and digests. It is off by default and needs a
+read-only GitHub token, which only the workers get.
+
 ## How it fits together
 
 ```mermaid
@@ -66,7 +72,8 @@ flowchart LR
   end
   GPU["relay-ingest (WhisperX)<br/>GPU box on the tailnet, or CPU fallback"]
   SLACK["Slack (one app)"]
-  GH["GitHub (gh, user tokens)"]
+  GH["GitHub"]
+  W -->|optional read-only polling| GH
 
   CLI -->|bearer token| CADDY --> API
   CC -->|MCP| CADDY

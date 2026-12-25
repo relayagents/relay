@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from relayagents.core.repo_policy import RepoPolicy, parse_policy
+from relayagents.core.codeowners import matches
+from relayagents.core.repo_policy import LOCKFILES, OverlapPolicy, RepoPolicy, parse_policy
 
 
 def test_defaults_when_missing() -> None:
@@ -26,12 +27,39 @@ def test_a_partial_file_keeps_the_other_defaults() -> None:
     assert (p.review.mode, p.review.request_via) == ("suggest", "github")
 
 
+def test_overlap_ignores_lockfiles_unless_the_file_lists_its_own() -> None:
+    assert parse_policy(None).overlap == OverlapPolicy(mode="dm", ignore=list(LOCKFILES))
+    assert parse_policy('[overlap]\nmode = "off"\n').overlap.ignore == list(LOCKFILES)
+    assert parse_policy('[overlap]\nignore = ["generated/"]\n').overlap.ignore == ["generated/"]
+    assert parse_policy("[overlap]\nignore = []\n").overlap.ignore == []
+    assert parse_policy(None).review.ignore == []  # a lockfile still needs its reviewer
+
+
+@pytest.mark.parametrize(
+    "path, ignored",
+    [
+        ("uv.lock", True),
+        ("web/yarn.lock", True),
+        ("apps/site/package-lock.json", True),
+        ("pnpm-lock.yaml", True),
+        ("services/api/go.sum", True),
+        ("App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved", True),
+        ("infra/.terraform.lock.hcl", True),
+        ("package.json", False),
+        ("go.mod", False),
+        ("src/lock.py", False),
+    ],
+)
+def test_the_default_list_covers_lockfiles_and_not_manifests(path: str, ignored: bool) -> None:
+    assert any(matches(pattern, path) for pattern in LOCKFILES) is ignored
+
+
 @pytest.mark.parametrize(
     "text",
     [
         '[review]\nmode = "maybe"\n',  # not a known mode
         '[reviews]\nmode = "off"\n',  # misspelled section
-        '[overlap]\nmode = "off"\n',  # nothing reads this section yet
+        '[overlap]\nmode = "of"\n',  # a typo must not leave overlap messages on
         '[review]\nmodes = "off"\n',  # misspelled key
         '[review]\nignore = "*.lock"\n',  # a string where a list belongs
         "not toml [",

@@ -297,6 +297,44 @@ class AgentRegistered(Payload):
     push_url: str | None = None
 
 
+class PullSnapshot(Payload):
+    """What the watcher saw of a pull request. ``author`` is the GitHub login: the event's actor is
+    Relay, and readers look up which teammate the login belongs to."""
+
+    repo: str
+    number: int
+    author: str
+    title: str
+    paths: list[str]
+    draft: bool
+    updated_at: datetime
+    closed_at: datetime | None = None
+
+
+class PullOpened(PullSnapshot):
+    type: Literal["pr.opened"] = "pr.opened"
+
+
+class PullUpdated(PullSnapshot):
+    type: Literal["pr.updated"] = "pr.updated"
+
+
+class PullClosed(PullSnapshot):
+    type: Literal["pr.closed"] = "pr.closed"
+
+
+class PullMerged(PullSnapshot):
+    type: Literal["pr.merged"] = "pr.merged"
+
+
+class OverlapDetected(Payload):
+    type: Literal["overlap.detected"] = "overlap.detected"
+    repo: str
+    first: int
+    second: int
+    paths: list[str]
+
+
 class SuggestionCandidate(BaseModel):
     """One ranked person in a suggestion. ``score`` ranks candidates; it is not a probability."""
 
@@ -350,6 +388,11 @@ AnyPayload = Annotated[
     | TokenRevoked
     | UserUpdated
     | AgentRegistered
+    | PullOpened
+    | PullUpdated
+    | PullClosed
+    | PullMerged
+    | OverlapDetected
     | SuggestionMade,
     Field(discriminator="type"),
 ]
@@ -455,8 +498,14 @@ __all__ = [
     "DigestPosted",
     "Event",
     "MeetingStarted",
+    "OverlapDetected",
     "Payload",
     "Provenance",
+    "PullClosed",
+    "PullMerged",
+    "PullOpened",
+    "PullSnapshot",
+    "PullUpdated",
     "QuestionAnswered",
     "QuestionOpened",
     "ReportPosted",
