@@ -1,7 +1,7 @@
 """``IssueTracker`` via the ``gh`` CLI, always with the *user's* token (``GH_TOKEN``).
 
-Relay never holds a GitHub token of its own. The user's agent runs this with the token it was
-provisioned with (per-user), or the sandbox runs it with the token injected for that run.
+The agent or sandbox supplies its user's token. The worker's read-only watcher token
+is separate and never used here.
 """
 
 from __future__ import annotations

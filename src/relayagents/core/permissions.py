@@ -21,6 +21,7 @@ DEFAULT_POLICY: dict[str, Policy] = {
     "slack.dm.owner": "auto",  # an agent DMing its own human
     "slack.post.as_agent": "auto",  # attributed "posted by X's agent"
     "slack.post.as_user": "forbid",  # never impersonate a human
+    "slack.dm.overlap": "auto",  # watcher only, subject to repository policy
     "slack.dm.other": "approve",
     # GitHub
     "github.issue.create": "approve",

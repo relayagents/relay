@@ -17,8 +17,18 @@ from relayagents.core.events import (
     ActionItemUpdated,
     DecisionMade,
     Event,
+    OverlapDetected,
+    PullSnapshot,
 )
-from relayagents.core.models import ActionItemRow, DecisionRow, EventRow, MeetingRow
+from relayagents.core.models import (
+    ActionItemRow,
+    DecisionRow,
+    EventRow,
+    MeetingRow,
+    OverlapRow,
+    PullCursorRow,
+    PullRequestRow,
+)
 from relayagents.core.store import EventStore
 
 
@@ -80,12 +90,28 @@ async def apply(session: AsyncSession, event: Event) -> None:
             old = await session.get(DecisionRow, p.supersedes)
             if old is not None:
                 old.superseded_by = p.decision_id
+    elif isinstance(p, PullSnapshot):
+        await session.merge(
+            PullRequestRow(
+                repo=p.repo,
+                number=p.number,
+                is_open=p.closed_at is None,
+                snapshot=p.model_dump(mode="json", exclude={"type"}),
+                last_event_id=event.id,
+            )
+        )
+    elif isinstance(p, OverlapDetected):
+        await session.merge(
+            OverlapRow(repo=p.repo, first=p.first, second=p.second, event_id=event.id)
+        )
     await session.flush()
 
 
 async def rebuild(session: AsyncSession, store: EventStore) -> int:
     await session.execute(delete(ActionItemRow))
     await session.execute(delete(DecisionRow))
+    await session.execute(delete(OverlapRow))
+    await session.execute(delete(PullRequestRow))
     n = 0
     async for event in store.iter_all():
         await apply(session, event)
@@ -161,3 +187,15 @@ async def distinct_topics(session: AsyncSession, *, limit: int = 500) -> list[st
 
 def utcnow() -> datetime:
     return datetime.now(UTC)
+
+
+async def open_pulls(session: AsyncSession, repo: str) -> dict[int, PullSnapshot]:
+    """Open PRs, including the silent baseline until each PR first changes."""
+    cursor = await session.get(PullCursorRow, repo)
+    rows = await session.scalars(
+        select(PullRequestRow.snapshot).where(
+            PullRequestRow.repo == repo, PullRequestRow.is_open.is_(True)
+        )
+    )
+    pulls = map(PullSnapshot.model_validate, [*(cursor.baseline.values() if cursor else ()), *rows])
+    return {pull.number: pull for pull in pulls}

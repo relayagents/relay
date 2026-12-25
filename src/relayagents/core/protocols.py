@@ -15,6 +15,7 @@ from typing import Any, Literal, Protocol, runtime_checkable
 from pydantic import BaseModel, Field
 
 from relayagents.core.events import Event
+from relayagents.core.repo_policy import RepoPolicy
 from relayagents.core.store import event_summary
 
 # Payload fields that point at other things. Kept next to the model that exposes them.
@@ -239,6 +240,33 @@ class ChatApp(Protocol):
     async def update(
         self, ref: ChatMessageRef, text: str, *, blocks: list[dict[str, Any]] | None = None
     ) -> None: ...
+
+
+class PullRequest(BaseModel):
+    """A single observation, including drafts. Paths are sorted, unique and repository-relative;
+    None when they were not read, because the pull request is closed or the host refused."""
+
+    number: int
+    author: str
+    title: str
+    draft: bool
+    paths: list[str] | None
+    created_at: datetime
+    updated_at: datetime
+    closed_at: datetime | None = None
+    merged_at: datetime | None = None
+
+
+class RepositoryChanges(BaseModel):
+    pulls: list[PullRequest]
+    policy: RepoPolicy | None = Field(description="None when the repository's file is invalid.")
+
+
+@runtime_checkable
+class CodeHost(Protocol):
+    async def changes(self, repo: str, since: datetime | None) -> RepositoryChanges:
+        """Initially all open PRs, then changes since the cursor, plus default-branch policy."""
+        ...
 
 
 @runtime_checkable

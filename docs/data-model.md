@@ -40,9 +40,14 @@ Every fact in Relay is an append-only `Event` (`src/relayagents/core/events.py`)
 | `token.revoked` | `token_id, user_id, reason` | `DELETE /v1/tokens/{id}` |
 | `user.updated` | `user_id, changes` | `PATCH /v1/me` (identity bindings, posting mode) |
 | `agent.registered` | `agent_id, user_id, harness, push_url` | AgentCard registration |
+| `pr.opened` | `repo, number, author, title, paths, draft, updated_at` (`author` is the GitHub login) | watcher, as `relay.github`; also when a draft becomes ready or a PR reopens |
+| `pr.updated` | the same | watcher: a draft first seen, changed paths, or back to draft |
+| `pr.closed` | the same plus `closed_at`; `paths` as last known | watcher: closed without merging |
+| `pr.merged` | the same plus `closed_at` (the merge time) | watcher |
+| `overlap.detected` | `repo, first, second, paths` (two PR numbers in order, and the files they share) | watcher, once per pair |
 | `suggestion.made` | `kind, repo, pr, pr_author, paths, summary, needs_review, needs_review_reason, candidates, unmapped, authors` | `suggest` |
 
-Callers may publish only `report.posted`, `question.*`, `action_item.*`, and `decision.made` through `POST /v1/events`; every other type is produced by Relay itself (ingest, extraction, broker, approvals, standups, digests, tokens, suggestions). `source` is set by the server.
+Callers may publish only `report.posted`, `question.*`, `action_item.*`, and `decision.made` through `POST /v1/events`; every other type is produced by Relay itself (ingest, extraction, broker, approvals, standups, digests, tokens, suggestions, PR watcher). `source` is set by the server.
 
 Adding a type: add the payload class and include it in `AnyPayload`, add a sample to `tests/test_events.py`, add a row here, and (if projections care) a branch in `core/projections.py`.
 
@@ -52,6 +57,8 @@ Adding a type: add the payload class and include it in `AnyPayload`, add a sampl
 |---|---|---|
 | `events` | **truth** | `seq` bigint cursor, `id` unique, JSON `payload`/`provenance`, `text_index` for lexical search, `embedding vector(1536)` (pgvector; JSON on SQLite), GIN full-text index on Postgres |
 | `action_items`, `decisions` | projection | rebuilt by `relay replay --rebuild-projections` |
+| `pull_requests`, `pr_overlaps` | projection | the last recorded state of each PR, and the pairs already announced; rebuilt by `relay replay --rebuild-projections` |
+| `pr_cursors` | operational | per watched repository: when watching began, the last successful poll, and PRs open since before that have not changed; replay leaves it alone |
 | pgvector embeddings (`events.embedding`) | projection | rebuilt by `relay replay --rebuild-graph` |
 | knowledge graph | projection, **opt-in** | `RELAY_MEMORY_BACKEND=graphiti-kuzu`; off by default (ADR-0005) |
 | `users` | operational | identity, Slack/GitHub ids, timezone, `standup_mode`, `standup_time` |
