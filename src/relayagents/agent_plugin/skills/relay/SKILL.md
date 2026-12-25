@@ -52,6 +52,7 @@ own initiative.
 | `ask` | put a question to a teammate; they are told in Slack, and their agent gets it too if they have one |
 | `request_approval` | get your human's approval in Slack for an external write (below) |
 | `post` | post to the team channel as "<human>'s agent", only when your human asks |
+| `suggest` | ask who should review a pull request you opened (below) |
 
 ## Report finished work
 
@@ -70,7 +71,8 @@ work in this project, and never include secrets or private file contents.
 - **Anything else**, including work that came from Relay (an action item, a teammate's request)
   and work done while your human is away:
   call `request_approval` before the external write, with the matching `action_type`:
-  `github.issue.create`, `github.issue.comment`, `github.pr.create`, `workspace.doc.write`,
+  `github.issue.create`, `github.issue.comment`, `github.pr.create`,
+  `github.pr.request_review`, `workspace.doc.write`,
   `workspace.calendar.write`, `slack.dm.other`, `coding_agent.run`. On `approved`, proceed (use
   `edited_action` if present); on `denied` or `expired`, stop and say so.
 

@@ -3,15 +3,18 @@ changes state. Handlers are transport-agnostic: the same function serves MCP, CL
 
 from __future__ import annotations
 
+import asyncio
 import re
 from datetime import UTC, datetime
 from typing import cast
 
 import structlog
+from sqlalchemy import select
 
 from relayagents.api.a2a_broker import broker
 from relayagents.api.a2a_broker.types import Message
 from relayagents.core import approvals
+from relayagents.core.codeowners import parse_codeowners
 from relayagents.core.events import (
     EVENT_TYPES,
     ActionItemClosed,
@@ -21,9 +24,12 @@ from relayagents.core.events import (
     QuestionOpened,
     ReportPosted,
     Source,
+    SuggestionCandidate,
+    SuggestionMade,
     ToolCalled,
     ToolResult,
 )
+from relayagents.core.identity import is_github_login
 from relayagents.core.ids import new_id
 from relayagents.core.indexing import index_later
 from relayagents.core.models import ActionItemRow, DecisionRow, UserRow
@@ -32,7 +38,16 @@ from relayagents.core.projections import apply as project
 from relayagents.core.projections import decision_meetings, list_decisions, list_items
 from relayagents.core.protocols import MemoryHit
 from relayagents.core.redact import redact
+from relayagents.core.repo_policy import parse_policy
 from relayagents.core.store import EventStore, parse_since
+from relayagents.core.suggestions import (
+    MATCH_BUDGET,
+    MATCH_CPU_SECONDS,
+    files_owned,
+    match_paths,
+    resolve_identities,
+    score_reviewers,
+)
 from relayagents.tools.context import ToolContext
 from relayagents.tools.schemas import (
     ActionItem,
@@ -47,6 +62,7 @@ from relayagents.tools.schemas import (
     ItemsInput,
     ItemsOutput,
     MyItemsInput,
+    NeedsReview,
     PostInput,
     PostOutput,
     RecallInput,
@@ -55,6 +71,9 @@ from relayagents.tools.schemas import (
     ReportOutput,
     RequestApprovalInput,
     RequestApprovalOutput,
+    ReviewerCandidate,
+    SuggestInput,
+    SuggestOutput,
 )
 
 log = structlog.get_logger()
@@ -435,6 +454,117 @@ async def post(ctx: ToolContext, inp: PostInput) -> PostOutput:
     return PostOutput(channel=ref.channel, ts=ref.ts, event_id=result_ev.id)
 
 
+# ---- suggest --------------------------------------------------------------------------------
+
+
+async def suggest(ctx: ToolContext, inp: SuggestInput) -> SuggestOutput:
+    """Rank who should review a change. Deterministic, no model, and nothing is sent to anyone."""
+    try:
+        policy = parse_policy(inp.policy)
+    except ValueError as exc:
+        raise ToolError(f"invalid .relay/policy.toml: {exc}") from exc
+    review = policy.review
+    if review.mode == "off":
+        # The team switched this off for the repository: answer, and record no suggestion. The
+        # call itself is still audited, like every state-changing tool call, without file text.
+        return SuggestOutput(
+            event_id=None,
+            needs_review=NeedsReview(
+                value=False, reason="review suggestions are off for this repository"
+            ),
+            candidates=[],
+            unmapped=[],
+            request_via=review.request_via,
+        )
+
+    rules = parse_codeowners(inp.codeowners or "")
+    per_path = len(rules) + len(review.ignore)
+    if per_path * len(inp.paths) > MATCH_BUDGET:
+        raise ToolError(
+            f"too much to match: {len(rules)} CODEOWNERS rules and {len(review.ignore)} ignore"
+            f" patterns x {len(inp.paths)} changed files; send at most"
+            f" {MATCH_BUDGET // per_path} paths"
+        )
+    # Pattern matching is plain CPU work, so it runs off the event loop, and it stops itself
+    # when a file written to be slow would otherwise keep a thread busy.
+    try:
+        owners = await asyncio.to_thread(
+            match_paths, inp.paths, review.ignore, rules, cpu_seconds=MATCH_CPU_SECONDS
+        )
+    except TimeoutError as exc:
+        raise ToolError(
+            "matching these patterns took too long; send fewer paths, or check the CODEOWNERS"
+            " and policy files for very long wildcard patterns"
+        ) from exc
+
+    candidates: list[SuggestionCandidate] = []
+    unmapped: list[str] = []
+    logins: dict[str, str] = {}
+    async with ctx.db.session() as session:
+        if owners:  # empty when the ignore list covers every path
+            needs = NeedsReview(value=True, reason="changed files outside the ignore list")
+            identities = {o for found in set(owners.values()) for o in found} | set(inp.authors)
+            mapped, unmapped = await resolve_identities(session, identities)
+            commits: dict[str, int] = {}
+            for who, count in inp.authors.items():
+                if who in mapped:
+                    commits[mapped[who]] = commits.get(mapped[who], 0) + count
+            ranked = score_reviewers(
+                files_by_user=files_owned(owners, mapped),
+                total_files=len(owners),
+                commits_by_user=commits,
+                total_commits=sum(inp.authors.values()),
+                requester=ctx.user_id,
+            )[: inp.limit]
+            candidates = [
+                SuggestionCandidate(user=s.user, score=s.score, reasons=list(s.reasons))
+                for s in ranked
+            ]
+            if candidates:
+                rows = await session.execute(
+                    select(UserRow.id, UserRow.github_login).where(
+                        UserRow.id.in_([c.user for c in candidates])
+                    )
+                )
+                # Agents put this in a `gh` command, and an older row may hold anything.
+                logins = {
+                    user_id: login for user_id, login in rows.all() if is_github_login(login or "")
+                }
+        else:
+            needs = NeedsReview(value=False, reason="every changed file is on the ignore list")
+
+        ev = Event.new(
+            SuggestionMade(
+                kind=inp.kind,
+                repo=inp.repo,
+                pr=inp.pr,
+                paths=list(inp.paths),
+                summary=redact(inp.summary) if inp.summary else None,
+                needs_review=needs.value,
+                needs_review_reason=needs.reason,
+                candidates=candidates,
+                unmapped=unmapped,
+                authors=dict(inp.authors) if owners else {},
+            ),
+            actor=ctx.actor,
+            source=_source_for(ctx),
+        )
+        await EventStore(session).append(ev)
+        await session.commit()
+    return SuggestOutput(
+        event_id=ev.id,
+        needs_review=needs,
+        candidates=[
+            ReviewerCandidate(
+                user=c.user, github_login=logins.get(c.user), score=c.score, reasons=c.reasons
+            )
+            for c in candidates
+        ],
+        unmapped=unmapped,
+        request_via=review.request_via,
+    )
+
+
 __all__ = [
     "Actor",
     "ask",
@@ -446,4 +576,5 @@ __all__ = [
     "recall",
     "report",
     "request_approval",
+    "suggest",
 ]

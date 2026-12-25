@@ -115,7 +115,7 @@ own `relay` login. Why it works this way: [ADR-0010](docs/adr/0010-coding-agents
 
 ## The tool surface
 
-The same nine operations exist as MCP tools, `relay` subcommands, and `POST /v1/tools/<name>`, generated from one definition ([src/relayagents/tools/registry.py](src/relayagents/tools/registry.py)) so they cannot drift.
+The same ten operations exist as MCP tools, `relay` subcommands, and `POST /v1/tools/<name>`, generated from one definition ([src/relayagents/tools/registry.py](src/relayagents/tools/registry.py)) so they cannot drift.
 
 | Operation | Purpose |
 |---|---|
@@ -127,6 +127,7 @@ The same nine operations exist as MCP tools, `relay` subcommands, and `POST /v1/
 | `request_approval <action>` | open an approval; blocks until the human resolves it in Slack |
 | `decisions --topic` | decisions with dates, the meeting each came from, and superseded-by links |
 | `post <text>` | post to Slack via Relay's app with "posted by X's agent" attribution |
+| `suggest <repo> --paths ...` | who should review a pull request: ranked teammates with reasons, from CODEOWNERS and recent authors; nothing is sent ([suggestions](docs/suggestions.md)) |
 
 ## Principles
 

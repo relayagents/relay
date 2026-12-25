@@ -85,12 +85,27 @@ SAMPLES: dict[str, ev.Payload] = {
     "agent.registered": ev.AgentRegistered(
         agent_id="ada.claude-code", user_id="ada", harness="claude-code"
     ),
+    "suggestion.made": ev.SuggestionMade(
+        repo="relayagents/relay",
+        pr=7,
+        paths=["src/api/auth.py"],
+        summary="Tighten token checks",
+        needs_review=True,
+        needs_review_reason="changed files outside the ignore list",
+        candidates=[
+            ev.SuggestionCandidate(
+                user="grace", score=1.1, reasons=["code owner of 1 of 1 changed files"]
+            )
+        ],
+        unmapped=["@relayagents/core"],
+        authors={"grace@example.com": 4},
+    ),
 }
 
 
 def test_every_type_has_a_sample() -> None:
     assert set(SAMPLES) == set(EVENT_TYPES) == set(PAYLOAD_TYPES)
-    assert len(EVENT_TYPES) == 20
+    assert len(EVENT_TYPES) == 21
 
 
 @pytest.mark.parametrize("etype", EVENT_TYPES)

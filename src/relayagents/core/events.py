@@ -297,6 +297,37 @@ class AgentRegistered(Payload):
     push_url: str | None = None
 
 
+class SuggestionCandidate(BaseModel):
+    """One ranked person in a suggestion. ``score`` ranks candidates; it is not a probability."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    user: str = Field(description="Relay user id.")
+    score: float = Field(ge=0)
+    reasons: list[str] = Field(default_factory=list)
+
+
+class SuggestionMade(Payload):
+    """Relay told an agent who should hear about a change (ADR-0014). Nothing was sent to anyone."""
+
+    type: Literal["suggestion.made"] = "suggestion.made"
+    kind: Literal["review"] = "review"
+    repo: str = Field(description="Repository as owner/name.")
+    pr: int | None = None
+    paths: list[str] = Field(default_factory=list)
+    summary: str | None = None
+    needs_review: bool
+    needs_review_reason: str
+    candidates: list[SuggestionCandidate] = Field(default_factory=list)
+    unmapped: list[str] = Field(
+        default_factory=list, description="Owners and authors that match no Relay user."
+    )
+    authors: dict[str, int] = Field(
+        default_factory=dict,
+        description="Recent authors of the changed paths as the agent sent them: email -> commits.",
+    )
+
+
 AnyPayload = Annotated[
     MeetingStarted
     | TranscriptSegment
@@ -317,7 +348,8 @@ AnyPayload = Annotated[
     | TokenIssued
     | TokenRevoked
     | UserUpdated
-    | AgentRegistered,
+    | AgentRegistered
+    | SuggestionMade,
     Field(discriminator="type"),
 ]
 
@@ -429,6 +461,8 @@ __all__ = [
     "ReportPosted",
     "Source",
     "StandupPosted",
+    "SuggestionCandidate",
+    "SuggestionMade",
     "TokenIssued",
     "TokenRevoked",
     "ToolCalled",
