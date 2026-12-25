@@ -2,8 +2,14 @@
 
 from __future__ import annotations
 
+from html import escape
 from typing import Any, cast
 
+from aiohttp import ClientConnectorError
+from slack_sdk.http_retry.builtin_async_handlers import (
+    AsyncConnectionErrorRetryHandler,
+    AsyncRateLimitErrorRetryHandler,
+)
 from slack_sdk.web.async_client import AsyncWebClient
 from slack_sdk.web.async_slack_response import AsyncSlackResponse
 from sqlalchemy import select
@@ -18,9 +24,27 @@ def _body(resp: AsyncSlackResponse) -> dict[str, Any]:
     return cast(dict[str, Any], resp.data)
 
 
+def plain(text: str) -> str:
+    """Text from outside the team, safe to put in a Slack message: one line of at most 200
+    characters that cannot mention anyone, hide a link behind other words, or open a code block.
+
+    Escaping alone does not stop mentions: in Block Kit text Slack also reads a bare "@channel".
+    """
+    line = "".join(c for c in " ".join(text.split()) if c.isprintable())[:200]
+    return escape(line, quote=False).replace("`", "'").replace("@", "@\u200b")
+
+
 class SlackChatApp:
     def __init__(self, bot_token: str, db: Database, *, supports_actions: bool = True) -> None:
-        self.client = AsyncWebClient(token=bot_token)
+        # Retry only when Slack cannot have the message: it said 429, or nothing connected. The
+        # SDK's default also retries a connection that dropped, which can send a message twice.
+        self.client = AsyncWebClient(
+            token=bot_token,
+            retry_handlers=[
+                AsyncRateLimitErrorRetryHandler(max_retry_count=2),
+                AsyncConnectionErrorRetryHandler(error_types=[ClientConnectorError]),
+            ],
+        )
         self.db = db
         self.supports_actions = supports_actions
         self._dm_cache: dict[
