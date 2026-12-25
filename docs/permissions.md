@@ -38,7 +38,12 @@ Rules that keep an agent from escalating to its human:
   - A report on an item, or a change to one, must name an item that exists (404). A report about no
     item is fine.
   - A new item is for the caller or for nobody yet (403), under an id not in use (409). Only
-    extraction assigns new work to a teammate.
+    extraction assigns new work to a teammate. For the same reason, an item that a caller
+    published can later be set only to whoever is making the change (403). An item from a meeting
+    can be handed to anyone by whoever may change it.
+  - Nothing published may look as if a meeting produced it (403): only extraction sets an item's
+    `meeting_id` and cites transcript segments in `provenance.segment_ids`. Citing tool calls and
+    parent events is fine.
   - A decision may not set `supersedes` or name anyone but the caller in `decided_by` (403), or
     reuse the id of another decision (409). What replaces what is the extractor's call
     ([ADR-0005](adr/0005-team-memory-without-a-graph.md)).

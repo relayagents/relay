@@ -778,6 +778,96 @@ async def test_raw_events_cannot_reuse_an_item_id(
     assert await _non_audit_events(services) == before
 
 
+@pytest.mark.parametrize("first", ["human", "agent"])
+async def test_a_published_item_cannot_be_handed_to_a_teammate(
+    client: httpx.AsyncClient, services, team, first: str
+) -> None:  # type: ignore[no-untyped-def]
+    # Review of #60: publish an item for nobody or for yourself, then assign it to a teammate with
+    # action_item.updated, and it is in their `my_items` after all.
+    second = {"human": "agent", "agent": "human"}[first]
+
+    async def assign(who: str, token: str, item_id: str, assignee: str) -> httpx.Response:
+        update = {"type": "action_item.updated", "item_id": item_id, "assignee": assignee}
+        return await _publish(client, team[who][token], **update)
+
+    for item_id, assignee in (("item_nobody", None), ("item_mine", "linus")):
+        r = await _publish(
+            client,
+            team["linus"][first],
+            type="action_item.created",
+            item_id=item_id,
+            title="Do my chores",
+            assignee=assignee,
+        )
+        assert r.status_code == 201, r.text
+    before = await _non_audit_events(services)
+    # neither token of his can, whichever of them published it, nor can someone else do it for him
+    for who, token, item_id in (
+        ("linus", first, "item_nobody"),
+        ("linus", second, "item_nobody"),
+        ("ada", first, "item_nobody"),
+        ("linus", first, "item_mine"),
+        ("linus", second, "item_mine"),
+    ):
+        for other in ("grace", "grcae", ""):
+            r = await assign(who, token, item_id, other)
+            assert r.status_code == 403 and "to yourself" in r.json()["detail"], (item_id, r.text)
+    assert await _non_audit_events(services) == before
+    # taking it is fine, and does not make it his to hand on
+    assert (await assign("linus", first, "item_nobody", "linus")).status_code == 201
+    assert (await assign("linus", second, "item_nobody", "grace")).status_code == 403
+    # any other change to it is still fine
+    r = await _publish(
+        client,
+        team["linus"][second],
+        type="action_item.updated",
+        item_id="item_nobody",
+        status="in_progress",
+    )
+    assert r.status_code == 201, r.text
+    # an item from a meeting can be handed on, as docs/permissions.md says
+    await create_item(services, "item_meeting", "linus")
+    assert (await assign("linus", first, "item_meeting", "grace")).status_code == 201
+
+
+@pytest.mark.parametrize("kind", ["human", "agent"])
+async def test_raw_events_cannot_claim_a_meeting_produced_them(
+    client: httpx.AsyncClient, services, team, kind: str
+) -> None:  # type: ignore[no-untyped-def]
+    # Review of #60: `items` shows an item's meeting_id, and `recall` a hit's source segments, so
+    # either made a caller's own words look extracted from a meeting. Segment ids are only unique
+    # within one meeting, so there is no telling which meeting a cited one belongs to.
+    await _meeting(services, "mtg_his", "ada", "linus")
+    tok = team["linus"][kind]
+    item = {"type": "action_item.created", "item_id": "item_x", "title": "x"}
+    before = await _non_audit_events(services)
+    for meeting in ("mtg_his", "mtg_unknown", ""):
+        r = await _publish(client, tok, **item, meeting_id=meeting)
+        assert r.status_code == 403 and "meeting_id" in r.json()["detail"], r.text
+    for payload in (
+        item,
+        {"type": "report.posted", "text": "x"},
+        {"type": "decision.made", "decision_id": "dec_x", "statement": "x"},
+        {"type": "question.opened", "question_id": "q_x", "text": "x"},
+    ):
+        body = {
+            "payload": payload,
+            "thread_id": "mtg_his",
+            "provenance": {"segment_ids": ["seg_0001"]},
+        }
+        r = await client.post("/v1/events", json=body, headers=auth(tok))
+        assert r.status_code == 403 and "segment_ids" in r.json()["detail"], r.text
+    assert await _non_audit_events(services) == before
+    # citing the events something follows from is what provenance is for
+    r = await _publish(client, tok, type="report.posted", text="read the notes")
+    body = {
+        "payload": {"type": "report.posted", "text": "acted on them"},
+        "provenance": {"parent_event_ids": [r.json()["id"]]},
+    }
+    r = await client.post("/v1/events", json=body, headers=auth(tok))
+    assert r.status_code == 201, r.text
+
+
 async def _team_decision(services, decision_id: str) -> None:  # type: ignore[no-untyped-def]
     """Write decision.made as extraction does."""
     event = Event.new(

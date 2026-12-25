@@ -54,6 +54,8 @@ async def _authorize(session: AsyncSession, event: Event, user_id: str) -> None:
     log cannot take an event back.
     """
     p = event.payload
+    if event.provenance.segment_ids:
+        raise HTTPException(403, "only extraction may cite transcript segments (segment_ids)")
     if isinstance(p, ActionItemUpdated | ActionItemClosed | ReportPosted) and p.item_id is not None:
         # A change locks the item, so a concurrent reassignment cannot land between this check and
         # the change. Anyone may report on any item, so a report does not.
@@ -66,9 +68,19 @@ async def _authorize(session: AsyncSession, event: Event, user_id: str) -> None:
             raise HTTPException(
                 403, f"action item {item.id} is assigned to {owner}; only they can change it"
             )
+        if isinstance(p, ActionItemUpdated) and p.assignee not in (None, user_id):
+            # Only work from a meeting can be handed on. Otherwise publishing an item and then
+            # assigning it would do what creating it for a teammate may not.
+            created = await EventStore(session).get(item.source_event_id)
+            if created is None or created.source != "meeting":
+                raise HTTPException(
+                    403, f"action item {item.id} is not from a meeting; assign it only to yourself"
+                )
     elif isinstance(p, ActionItemCreated):
         if p.assignee not in (None, user_id):
             raise HTTPException(403, "publish an action item for yourself, or leave it unassigned")
+        if p.meeting_id is not None:
+            raise HTTPException(403, "only extraction may set an item's meeting_id")
         if not p.item_id.startswith("item_"):
             # Item ids are thread ids too (below): one named `tokens:ada` would open that thread.
             raise HTTPException(422, "item_id must start with 'item_', like the ids Relay makes")
