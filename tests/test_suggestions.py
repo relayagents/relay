@@ -550,10 +550,12 @@ SLOW_PATH = "a" * 1024
 
 def test_match_paths_returns_owners_for_paths_that_are_not_ignored() -> None:
     rules = parse_codeowners("* @ada\n/src/ @grace\n")
-    assert match_paths(["src/a.py", "uv.lock", "README.md"], ["*.lock"], rules, cpu_seconds=5) == {
+    paths = ["src/a.py", "uv.lock", "docs/a/b.md", "README.md"]
+    assert match_paths(paths, ["*.lock", "docs/"], rules, cpu_seconds=5) == {
         "src/a.py": ("@grace",),
         "README.md": ("@ada",),
     }
+    assert "uv.lock" in match_paths(paths, [], rules, cpu_seconds=5)
 
 
 def test_match_paths_gives_up_when_matching_costs_too_much() -> None:

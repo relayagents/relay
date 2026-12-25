@@ -6,7 +6,13 @@ import time
 
 import pytest
 
-from relayagents.core.codeowners import matches, owners_for, parse_codeowners
+from relayagents.core.codeowners import OwnerRule, matches, parse_codeowners
+from relayagents.core.suggestions import match_paths
+
+
+def owners_for(rules: list[OwnerRule], path: str) -> tuple[str, ...]:
+    """The owners `suggest` finds for one path."""
+    return match_paths([path], [], rules, cpu_seconds=5)[path]
 
 
 @pytest.mark.parametrize(

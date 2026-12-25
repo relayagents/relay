@@ -173,11 +173,3 @@ def parse_codeowners(text: str) -> list[OwnerRule]:
             continue
         rules.append(OwnerRule(pattern=pattern, owners=owners))
     return rules
-
-
-def owners_for(rules: Sequence[OwnerRule], path: str) -> tuple[str, ...]:
-    """Owners from the last rule whose pattern matches; ``()`` when none does."""
-    for rule in reversed(rules):
-        if matches(rule.pattern, path):
-            return rule.owners
-    return ()

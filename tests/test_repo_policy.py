@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from relayagents.core.repo_policy import RepoPolicy, is_ignored, parse_policy
+from relayagents.core.repo_policy import RepoPolicy, parse_policy
 
 
 def test_defaults_when_missing() -> None:
@@ -17,9 +17,7 @@ def test_defaults_when_missing() -> None:
 def test_full_file() -> None:
     p = parse_policy('[review]\nmode = "off"\nrequest_via = "chat"\nignore = ["*.lock", "docs/"]\n')
     assert (p.review.mode, p.review.request_via) == ("off", "chat")
-    assert is_ignored(p.review.ignore, "uv.lock")
-    assert is_ignored(p.review.ignore, "docs/a/b.md")
-    assert not is_ignored(p.review.ignore, "src/a.py")
+    assert p.review.ignore == ["*.lock", "docs/"]
 
 
 def test_a_partial_file_keeps_the_other_defaults() -> None:
@@ -43,10 +41,6 @@ def test_bad_policy_raises_value_error(text: str) -> None:
     with pytest.raises(ValueError) as exc:
         parse_policy(text)
     assert "\n" not in str(exc.value)  # one line, fit for an error message
-
-
-def test_nothing_is_ignored_without_patterns() -> None:
-    assert not is_ignored([], "uv.lock")
 
 
 def test_oversized_policy_is_refused() -> None:

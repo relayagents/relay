@@ -14,12 +14,11 @@ Pure functions, no I/O. ``ignore`` patterns use the CODEOWNERS dialect (``core/c
 from __future__ import annotations
 
 import tomllib
-from collections.abc import Sequence
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
-from relayagents.core.codeowners import MAX_PATTERN_CHARS, matches
+from relayagents.core.codeowners import MAX_PATTERN_CHARS
 
 # The file comes from a repository, so its size and the size of each pattern are bounded.
 MAX_POLICY_CHARS = 20_000
@@ -61,8 +60,3 @@ def parse_policy(text: str | None) -> RepoPolicy:
             for err in exc.errors()
         )
         raise ValueError(" ".join(problems.split())) from exc
-
-
-def is_ignored(patterns: Sequence[str], path: str) -> bool:
-    """Is this repository-relative path covered by any of the ignore patterns?"""
-    return any(matches(pattern, path) for pattern in patterns)
