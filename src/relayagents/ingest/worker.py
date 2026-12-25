@@ -20,11 +20,17 @@ from relayagents.core.queue import (
     enqueue_meeting_job,
     job_deserializer,
     job_serializer,
+    time_limit,
 )
 from relayagents.core.store import rows_matched
 from relayagents.ingest.fixture import FixtureTranscriber
 
 log = structlog.get_logger()
+
+# On a small CPU node (t3.medium, model `small`) transcription takes about 0.85 of the recording's
+# length, so this fits a meeting of a little over two hours. If a worker is killed outright, arq waits
+# this long before it runs the job again.
+JOB_TIMEOUT_S = 7200
 
 
 def make_transcriber(settings: Any) -> Any:
@@ -46,7 +52,7 @@ async def transcribe_meeting(ctx: dict[str, Any], meeting_id: str) -> str:
     # random-id one left from before fixed job ids, or a second ingest worker) backs off instead of
     # resetting a finished meeting to `queued` and getting it extracted twice. A saved transcript
     # means transcription is over, which is also how the sweeper picks the next job. The one
-    # legitimate rerun of a `transcribing` meeting is arq retrying a timed-out job (job_try > 1).
+    # legitimate rerun of a `transcribing` meeting is arq retrying a job whose worker went away (job_try > 1).
     claimable = ["queued", "transcribing"] if ctx.get("job_try", 1) > 1 else ["queued"]
     async with db.session() as session:
         claimed = await session.execute(
@@ -73,9 +79,10 @@ async def transcribe_meeting(ctx: dict[str, Any], meeting_id: str) -> str:
         audio = Path(meeting.audio_path)
         participants = list(meeting.participants)
     try:
-        transcript = await ctx["transcriber"].transcribe(
-            audio, meeting_id=meeting_id, diarize=ctx.get("diarize", False)
-        )
+        async with time_limit(JOB_TIMEOUT_S):
+            transcript = await ctx["transcriber"].transcribe(
+                audio, meeting_id=meeting_id, diarize=ctx.get("diarize", False)
+            )
         transcript.segments = _resolve_speakers(transcript.segments, participants)
         out = audio.with_name("transcript.json")
         out.write_text(transcript.model_dump_json())
@@ -157,7 +164,7 @@ class WorkerSettings:
     job_serializer = job_serializer
     job_deserializer = job_deserializer
     max_jobs = 1
-    job_timeout = 3600
+    job_timeout = JOB_TIMEOUT_S
     # arq's health key is per-queue (`<queue_name>:health-check`), not per-process. The CPU
     # fallback here and the optional GPU worker (docker-compose.gpu.yml) both consume
     # `relay:ingest`, so a shared key would let either one's heartbeat mask the other's death.

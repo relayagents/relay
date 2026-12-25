@@ -6,7 +6,10 @@ Relay jobs only carry JSON-able arguments, so we serialize as JSON on both sides
 
 from __future__ import annotations
 
+import asyncio
 import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 
 from arq.connections import ArqRedis, RedisSettings, create_pool
@@ -34,6 +37,27 @@ async def connect(redis_url: str) -> ArqRedis:
 WORKER_QUEUE = "arq:queue"  # relay-workers (arq's default name)
 INGEST_QUEUE = "relay:ingest"  # relay-ingest, wherever the GPU is
 MEETING_JOBS = ("transcribe_meeting", "extract_meeting")
+
+LIMIT_MARGIN_S = 60  # time a job keeps for writing down that it ran out of time
+
+
+@asynccontextmanager
+async def time_limit(job_timeout_s: float) -> AsyncIterator[None]:
+    """Stop a job's work shortly before arq's ``job_timeout`` would, with a ``TimeoutError``.
+
+    arq cancels a job that is over its limit and does not run it again. To the job that looks the
+    same as a worker shutting down, after which arq does run it again, so it cannot record a
+    failure then: the meeting would stay ``transcribing`` or ``extracting`` for good (#22).
+    """
+    limit = asyncio.timeout(job_timeout_s - LIMIT_MARGIN_S)
+    try:
+        async with limit:
+            yield
+    except TimeoutError as exc:
+        if not limit.expired():
+            raise  # something inside gave up on its own; keep its message
+        minutes = round(job_timeout_s / 60)
+        raise TimeoutError(f"stopped at the {minutes}-minute time limit") from exc
 
 
 def next_meeting_job(transcript_path: str | None) -> str:

@@ -45,10 +45,12 @@ cli/         `relay` (typer) and the HTTP client
 
 - `failed`: back to `queued`, with the error cleared and the job queued.
 - `queued`: nothing is wrong. It adds the job if Redis lost it.
-- `transcribing` or `extracting`: refused, because Relay cannot tell a slow run from a dead one. Pass `--force` only when you know the worker that ran the job is gone. If the run is alive, the summary is posted twice and the decisions can be recorded twice. A run cut off by its time limit (one hour to transcribe, 30 minutes to extract) also leaves its meeting here.
+- `transcribing` or `extracting`: refused, because Relay cannot tell a slow run from a dead one. Pass `--force` only when you know the worker that ran the job is gone. If the run is alive, the summary is posted twice and the decisions can be recorded twice.
 - `done`: refused.
 
 The answer says whether the job was queued (`enqueued`). It is not when Redis is down, or when the queue still holds the meeting's previous job. The meeting is then `queued` anyway, and the hourly sweep adds the job.
+
+A run over its time limit (two hours to transcribe, 30 minutes to extract) fails with that as the error. Transcribing on a small CPU node takes a little less time than the recording is long, so a recording of much more than two hours needs a smaller model or a GPU worker. Restart `relay-ingest` before you retry one: the abandoned transcription keeps using the CPU until then.
 
 A failed extraction leaves nothing in the event log, because it writes all its events in one transaction, so a retry does not duplicate segments, decisions, or items. Slack messages cannot be taken back: if the failed run had already posted the summary or sent DMs, the retry sends them again, with new ids. The ids in the first messages do not exist.
 

@@ -11,6 +11,7 @@ from arq.connections import RedisSettings
 from relayagents.core.config import get_settings
 from relayagents.core.queue import WORKER_QUEUE, job_deserializer, job_serializer
 from relayagents.workers.jobs import (
+    JOB_TIMEOUT_S,
     daily_digest,
     embed_backlog,
     extract_meeting,
@@ -80,7 +81,7 @@ class WorkerSettings:
     job_serializer = job_serializer
     job_deserializer = job_deserializer
     max_jobs = 4
-    job_timeout = 1800
+    job_timeout = JOB_TIMEOUT_S
     # The health key expires one second after this interval; arq's default of an hour would let a
     # dead worker pass `arq --check` (the compose healthcheck) for up to an hour.
     health_check_interval = 30

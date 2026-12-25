@@ -14,7 +14,7 @@ from relayagents.core.models import MeetingRow
 from relayagents.core.projections import apply as project
 from relayagents.core.projections import distinct_topics, list_decisions
 from relayagents.core.protocols import ExtractionContext, RecentDecision, Transcript
-from relayagents.core.queue import enqueue_meeting_job, next_meeting_job
+from relayagents.core.queue import enqueue_meeting_job, next_meeting_job, time_limit
 from relayagents.core.store import EventStore, rows_matched
 from relayagents.tools.context import Services
 from relayagents.workers import pm
@@ -23,6 +23,8 @@ from relayagents.workers.extraction import make_extractor
 from relayagents.workers.standup import run_due_standups
 
 log = structlog.get_logger()
+
+JOB_TIMEOUT_S = 1800
 
 
 async def extract_meeting(ctx: dict[str, Any], meeting_id: str) -> dict[str, Any]:
@@ -48,7 +50,7 @@ async def extract_meeting(ctx: dict[str, Any], meeting_id: str) -> dict[str, Any
             return {"meeting_id": meeting_id, "skipped": meeting.status}
     try:
         transcript = await _load_transcript(services, meeting_id)
-        async with services.db.session() as session:
+        async with time_limit(JOB_TIMEOUT_S), services.db.session() as session:
             store = EventStore(session)
             existing = await store.query(
                 types=["transcript.segment"], thread_id=meeting_id, limit=1
@@ -117,9 +119,8 @@ async def requeue_stale_meetings(ctx: dict[str, Any]) -> dict[str, Any]:
 
     ``transcribing``/``extracting`` are left alone: those statuses mean a job is running, and a run
     advances the meeting itself even if Redis loses its key. Re-driving one would race that run
-    and dispatch twice. A run that ended without saying so (Redis and the worker both lost mid-job, or
-    arq's job timeout) leaves its meeting stuck there; ``relay meeting retry --force`` is for a person
-    who knows the run is dead (#22)."""
+    and dispatch twice. A meeting stays stuck there only if Redis and the running worker are both lost
+    mid-job; ``relay meeting retry --force`` is for a person who knows the run is dead (#22)."""
     services: Services = ctx["services"]
     async with services.db.session() as session:
         rows = (

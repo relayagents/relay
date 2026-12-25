@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -11,9 +12,12 @@ import pytest
 from arq.constants import result_key_prefix
 
 from relayagents.core.models import MeetingRow
-from relayagents.core.queue import INGEST_QUEUE, WORKER_QUEUE
+from relayagents.core.queue import INGEST_QUEUE, LIMIT_MARGIN_S, WORKER_QUEUE, time_limit
+from relayagents.core.store import EventStore
+from relayagents.ingest import worker as ingest_worker
 from relayagents.ingest.worker import transcribe_meeting
 from relayagents.tools.context import Services
+from relayagents.workers import jobs
 from relayagents.workers.jobs import extract_meeting, requeue_stale_meetings
 from relayagents.workers.main import WorkerSettings
 
@@ -324,11 +328,11 @@ async def test_a_queued_meeting_with_a_transcript_is_not_transcribed_again(
     assert transcriber.calls == 0 and queue.jobs == []
 
 
-async def test_arq_retrying_a_timed_out_transcription_still_runs_it(
+async def test_arq_retrying_an_interrupted_transcription_still_runs_it(
     services: Services, tmp_path: Path
 ) -> None:
-    """arq cancels a job past job_timeout and retries it with job_try > 1; the cancelled run
-    left the meeting `transcribing`, and the retry must reclaim it."""
+    """arq cancels a running job when its worker shuts down and retries it with job_try > 1; the
+    cancelled run left the meeting `transcribing`, and the retry must reclaim it."""
     await _audio_meeting(services, tmp_path, "mtg_slow", "transcribing")
     transcriber, queue = CountingTranscriber(), ArqLikeQueue(default_queue=INGEST_QUEUE)
 
@@ -412,3 +416,63 @@ async def test_arq_retrying_a_crashed_extraction_still_runs_it(services: Service
     result = await extract_meeting({"services": services, "job_try": 2}, "mtg_retry")
 
     assert result["dispatch"]["summary_posted"] is True
+
+
+async def test_a_transcription_over_the_time_limit_fails_the_meeting(
+    services: Services, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """arq ends a job at its own limit without telling it apart from a shutdown, which would leave
+    the meeting `transcribing` forever. The job has to stop itself first and say why."""
+
+    async def too_slow() -> None:
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(ingest_worker, "JOB_TIMEOUT_S", LIMIT_MARGIN_S + 0.05)
+    await _audio_meeting(services, tmp_path, "mtg_long", "queued")
+    queue = ArqLikeQueue(default_queue=INGEST_QUEUE)
+
+    with pytest.raises(TimeoutError):
+        await transcribe_meeting(
+            {"db": services.db, "transcriber": CountingTranscriber(too_slow), "redis": queue},
+            "mtg_long",
+        )
+
+    async with services.db.session() as session:
+        meeting = await session.get(MeetingRow, "mtg_long")
+        assert meeting is not None
+        assert (meeting.status, queue.jobs) == ("failed", [])
+        assert "time limit" in (meeting.error or "")
+
+
+async def test_an_extraction_over_the_time_limit_fails_the_meeting(
+    services: Services, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class TooSlow:
+        async def extract(self, *_: object, **__: object):
+            await asyncio.sleep(30)
+            yield
+
+    monkeypatch.setattr(jobs, "JOB_TIMEOUT_S", LIMIT_MARGIN_S + 0.05)
+    monkeypatch.setattr(jobs, "make_extractor", lambda _: TooSlow())
+    await _audio_meeting(
+        services,
+        tmp_path,
+        "mtg_deep",
+        "queued",
+        transcript_path=str(FIXTURES / "transcript_sample.json"),
+    )
+
+    with pytest.raises(TimeoutError):
+        await extract_meeting({"services": services}, "mtg_deep")
+
+    async with services.db.session() as session:
+        meeting = await session.get(MeetingRow, "mtg_deep")
+        assert meeting is not None
+        assert meeting.status == "failed" and "time limit" in (meeting.error or "")
+        assert not await EventStore(session).query(thread_id="mtg_deep")
+
+
+async def test_a_timeout_from_inside_a_job_keeps_its_own_message() -> None:
+    with pytest.raises(TimeoutError, match="the model did not answer"):
+        async with time_limit(3600):
+            raise TimeoutError("the model did not answer")
