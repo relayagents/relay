@@ -60,8 +60,9 @@ for the same file: the last matching pattern wins, and a pattern with no owners 
   never guesses who someone is. When every changed file is ignored nothing is ranked, so the
   list is empty.
 - **`github_login`** is `null` for a member Relay matched by email only. A review request on
-  GitHub needs the login, so the agent must ask rather than guess it. It is also `null` when the
-  stored value is not one GitHub could have issued: agents put it in a `gh` command.
+  GitHub needs the login, so the agent must ask rather than guess it. It is also `null` when
+  two members claim the login, or when the stored value is not one GitHub could have issued: agents
+  put it in a `gh` command.
 - **`event_id`** is the `suggestion.made` event that records the inputs and the ranking. It is
   `null` when the policy turns suggestions off, because no suggestion is recorded then. The call
   still appears in the audit trail, like every state-changing tool call.

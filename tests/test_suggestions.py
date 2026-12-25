@@ -397,6 +397,18 @@ async def test_suggest_never_returns_a_login_github_could_not_have_issued(
     assert [(c["user"], c["github_login"]) for c in out["candidates"]] == [("grace", None)]
 
 
+async def test_suggest_never_returns_a_login_two_members_claim(
+    client: httpx.AsyncClient, services: Services, bound: Team
+) -> None:
+    # Review of #69: Linus was matched by email and came back with a login that Grace claims too,
+    # so the review request could have gone to the wrong person.
+    await _bind(services, "linus", github_login="Grace-GH")
+    out = await _suggest_ok(
+        client, bound["ada"]["agent"], codeowners=None, authors={"linus@example.com": 1}
+    )
+    assert [(c["user"], c["github_login"]) for c in out["candidates"]] == [("linus", None)]
+
+
 async def test_suggest_limit_keeps_the_best(client: httpx.AsyncClient, bound: Team) -> None:
     out = await _suggest_ok(
         client, bound["ada"]["agent"], authors={"linus@example.com": 1}, limit=1

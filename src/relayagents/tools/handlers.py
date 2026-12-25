@@ -530,6 +530,9 @@ async def suggest(ctx: ToolContext, inp: SuggestInput) -> SuggestOutput:
                 logins = {
                     user_id: login for user_id, login in rows.all() if is_github_login(login or "")
                 }
+                # A login that two members claim may be the other one's.
+                known, _ = await resolve_identities(session, logins.values())
+                logins = {user: login for user, login in logins.items() if known.get(login) == user}
         else:
             needs = NeedsReview(value=False, reason="every changed file is on the ignore list")
 
