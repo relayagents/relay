@@ -97,12 +97,15 @@ async def extract_meeting(ctx: dict[str, Any], meeting_id: str) -> dict[str, Any
         )
         return {"meeting_id": meeting_id, "events": [e.id for e in events], "dispatch": dispatched}
     except Exception as exc:
+        # Only from `extracting`: if the commit above went through, the meeting is done, and marking
+        # it failed would invite a retry that records and posts everything a second time.
         async with services.db.session() as session:
-            meeting = await session.get(MeetingRow, meeting_id)
-            if meeting is not None:
-                meeting.status = "failed"
-                meeting.error = f"{type(exc).__name__}: {exc}"
-                await session.commit()
+            await session.execute(
+                update(MeetingRow)
+                .where(MeetingRow.id == meeting_id, MeetingRow.status == "extracting")
+                .values(status="failed", error=f"{type(exc).__name__}: {exc}")
+            )
+            await session.commit()
         raise
 
 

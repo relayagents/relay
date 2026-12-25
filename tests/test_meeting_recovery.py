@@ -382,6 +382,28 @@ async def test_a_second_ticket_backs_off_while_extraction_runs(services: Service
     assert services.chat.posts == []  # type: ignore[union-attr]
 
 
+async def test_a_failure_after_the_extraction_committed_leaves_the_meeting_done(
+    services: Services,
+    team,  # type: ignore[no-untyped-def]
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its decisions are recorded and posted. Marked ``failed``, it could be retried, and that would
+    record and post them a second time."""
+
+    async def broken(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("index unavailable")
+
+    await _meeting_with_transcript(services, "mtg_late", "queued")
+    await _add_meeting(services, "mtg_other", "extracting", transcript_path="/t.json")
+    monkeypatch.setattr("relayagents.workers.jobs._index", broken)
+
+    with pytest.raises(RuntimeError, match="index unavailable"):
+        await extract_meeting({"services": services}, "mtg_late")
+
+    assert await _status(services, "mtg_late") == "done"
+    assert await _status(services, "mtg_other") == "extracting"
+
+
 async def test_arq_retrying_a_crashed_extraction_still_runs_it(services: Services, team) -> None:  # type: ignore[no-untyped-def]
     """A worker that died mid-job leaves the meeting ``extracting``; arq re-runs the same job with
     ``job_try`` > 1, and that retry must go through."""
