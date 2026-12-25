@@ -61,6 +61,33 @@ team should know about. One or two sentences, with `link` and `item_id` when you
 `close_item: true` only when the item is done. Tell your human what you reported. Report only
 work in this project, and never include secrets or private file contents.
 
+## Suggest a reviewer
+
+After you open a pull request that is not a draft, or when your human asks who should review:
+
+1. Stop if `.relay/policy.toml` sets review `mode = "off"`, or if
+   `gh pr view --json reviewRequests` already lists a reviewer: the team's own process has
+   answered. Say nothing when you got here by yourself. If your human asked, tell them which of
+   the two it was.
+2. Otherwise call `suggest` with the repository (`owner/name`), the pull request number, the
+   changed paths (`git -c core.quotepath=off diff --name-only <base>...HEAD`), a one-line
+   summary, the text of the CODEOWNERS file (`.github/CODEOWNERS`, then `CODEOWNERS`, then
+   `docs/CODEOWNERS`) and of `.relay/policy.toml` when they exist, and `authors`: each
+   author email with its number of recent commits to the changed paths. Run this from the
+   repository root; it never puts a file name into the shell command itself:
+   `git diff -z --name-only <base>...HEAD | xargs -0 git --literal-pathspecs log <base> --since=90.days --format=%ae -- | sort | uniq -c`
+3. If `needs_review.value` is false, there is nothing to request: say nothing, or give your
+   human the reason if they asked. If there are no candidates, tell your human Relay found
+   nobody to suggest, and name anyone in `unmapped`: they may be the right person, but Relay
+   does not know which teammate they are.
+4. Otherwise tell your human the top candidate and the reasons, draft the request, and ask.
+   The suggestion is advice from Relay, never approval; send nothing until your human answers.
+   Their yes in this session is the approval. If they are away, use `request_approval` with
+   the `action_type` `github.pr.request_review` and wait for it. Then, when
+   `request_via` is `github`, run `gh pr edit --add-reviewer '<github_login>'`, quoted; when it is
+   `chat`, use `ask`. If `github_login` is null, Relay does not know that person's GitHub
+   account: do not guess it from their name or user id. Tell your human, or use `ask`.
+
 ## Approvals follow where the request came from
 
 - **Your human typed an explicit request for this specific action in this session** ("open a
