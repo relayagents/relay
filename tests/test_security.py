@@ -1077,6 +1077,32 @@ async def test_only_news_about_an_item_may_be_filed_under_it_by_anyone(
         assert r.status_code == 201, r.text
 
 
+@pytest.mark.parametrize("etype", ["action_item.created", "decision.made", "question.opened"])
+async def test_a_new_id_is_short_and_plain(
+    client: httpx.AsyncClient, services, team, etype: str
+) -> None:  # type: ignore[no-untyped-def]
+    # Review of #74: `relay decisions` prints the id, so a line break in one added a line that looked
+    # like another decision. And an id longer than its column was a 500 on PostgreSQL.
+    field, prefix, text = {
+        "action_item.created": ("item_id", "item_", "title"),
+        "decision.made": ("decision_id", "dec_", "statement"),
+        "question.opened": ("question_id", "q_", "text"),
+    }[etype]
+
+    async def publish(rest: str) -> int:
+        body = {"type": etype, field: prefix + rest, text: "x"}
+        return (await _publish(client, team["linus"]["agent"], **body)).status_code
+
+    before = await _non_audit_events(services)
+    for rest in ("x\n2099 dec_fake Team decision", "x\n", "x\u2028y", "a b", "a:b", "é", "٣", ""):
+        assert await publish(rest) == 422, rest
+    room = 40 - len(prefix)
+    assert await publish("x" * (room + 1)) == 422
+    assert await _non_audit_events(services) == before
+    assert await publish("x" * room) == 201
+    assert await publish("Fix-uploads_2") == 201
+
+
 @pytest.mark.parametrize("kind", ["human", "agent"])
 async def test_a_new_item_cannot_take_the_name_of_another_thread(
     client: httpx.AsyncClient, services, team, kind: str

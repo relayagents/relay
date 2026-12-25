@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -133,13 +134,18 @@ async def _authorize(session: AsyncSession, event: Event, user_id: str) -> None:
 
 
 async def _claim_new_id(session: AsyncSession, new_id: str, prefix: str) -> None:
-    """Hold a caller's new id to the prefix Relay's own have, so it cannot pass for something else.
+    """Hold a caller's new id to the form of Relay's own, so it cannot pass for something else.
 
-    An item id is also a thread id: one named ``tokens:ada`` would open that thread. And ``recall``
+    An item id is also a thread id: one named ``tokens:ada`` would open that thread. ``recall``
     lists an event's own id next to its sources: one named ``seg_0004`` would look like a segment.
+    And the CLI prints ids: a line break in one would add a line of the caller's choosing.
     """
-    if not new_id.startswith(prefix):
-        raise HTTPException(422, f"id {new_id!r} must start with {prefix!r}, like Relay's own")
+    if len(new_id) > 40 or not re.fullmatch(prefix + "[A-Za-z0-9_-]+", new_id):
+        raise HTTPException(
+            422,
+            f"id {new_id!r} must be {prefix!r} and then letters, digits, '-' or '_', at most 40"
+            " characters in all",
+        )
     if session.get_bind().dialect.name == "postgresql":
         # Until this commits, another request with the same id waits here, before its own check
         # whether the id is taken. SQLite has no such lock; it is only for tests.

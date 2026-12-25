@@ -45,9 +45,10 @@ Rules that keep an agent from escalating to its human:
   - Nothing published may look as if a meeting produced it, or cite a source it does not have.
     Only extraction sets an item's `meeting_id`, and only Relay sets `segment_ids` and
     `tool_call_ids` in `provenance` (403). `parent_event_ids` must name events that exist (404).
-  - A new id starts as Relay's own do: `item_`, `dec_` for a decision, `q_` for a question (422).
-    Otherwise it could pass for something else: item ids are thread ids too, and `recall` lists a
-    decision's or question's id next to its sources.
+  - A new id starts as Relay's own do: `item_`, `dec_` for a decision, `q_` for a question. Letters,
+    digits, `-` and `_` follow, up to 40 characters in all (422). Otherwise it could pass for
+    something else: item ids are thread ids too, `recall` lists a decision's or question's id next
+    to its sources, and the CLI prints ids as they are.
   - A decision may not set `supersedes` or name anyone but the caller in `decided_by` (403), or
     reuse the id of another decision (409). What replaces what is the extractor's call
     ([ADR-0005](adr/0005-team-memory-without-a-graph.md)).
