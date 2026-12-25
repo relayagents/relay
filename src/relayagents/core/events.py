@@ -314,6 +314,7 @@ class SuggestionMade(Payload):
     kind: Literal["review"] = "review"
     repo: str = Field(description="Repository as owner/name.")
     pr: int | None = None
+    pr_author: str | None = Field(default=None, description="GitHub login, as the agent sent it.")
     paths: list[str] = Field(default_factory=list)
     summary: str | None = None
     needs_review: bool

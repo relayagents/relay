@@ -299,6 +299,11 @@ class SuggestInput(ToolInput):
         default="review", description="What to suggest. 'review' ranks possible reviewers."
     )
     pr: int | None = Field(default=None, ge=1, description="Pull request number, once it is open.")
+    pr_author: str | None = Field(
+        default=None,
+        max_length=100,
+        description="GitHub login of the pull request's author, who is never suggested.",
+    )
     summary: str | None = Field(
         default=None, max_length=300, description="One line on what the change does."
     )

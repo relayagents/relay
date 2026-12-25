@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 import time
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
 from sqlalchemy import select
@@ -144,18 +144,18 @@ def score_reviewers(
     total_files: int,
     commits_by_user: Mapping[str, int],
     total_commits: int,
-    requester: str,
+    exclude: Collection[str],
 ) -> list[Scored]:
     """Rank possible reviewers, best first, each with the reasons in plain words.
 
     ``ownership`` is the share of the changed files a person owns; ``familiarity`` is their share
     of the recent commits to those files. The totals count every file and every author, whether or
-    not Relay knows the people behind them. The score is the weighted sum of the two. The requester
-    is never a candidate.
+    not Relay knows the people behind them. The score is the weighted sum of the two. ``exclude`` is
+    who cannot be a candidate: the person asking, and the author of the pull request.
     """
     scored: list[Scored] = []
     for user in set(files_by_user) | set(commits_by_user):
-        if user == requester:
+        if user in exclude:
             continue
         files = files_by_user.get(user, 0)
         commits = commits_by_user.get(user, 0)

@@ -13,7 +13,9 @@ from pydantic import ValidationError
 
 from relayagents.core import suggestions
 from relayagents.core.codeowners import parse_codeowners
+from relayagents.core.events import SuggestionMade
 from relayagents.core.models import UserRow
+from relayagents.core.store import EventStore
 from relayagents.core.suggestions import (
     files_owned,
     match_paths,
@@ -36,7 +38,7 @@ def test_score_reviewers_ranks_and_explains() -> None:
         total_files=4,
         commits_by_user={"grace": 12, "linus": 6, "ada": 2},
         total_commits=20,
-        requester="ada",
+        exclude={"ada"},
     )
     assert [(s.user, s.score) for s in out] == [("grace", 1.1), ("linus", 0.3)]
     assert out[0].reasons == (
@@ -53,7 +55,7 @@ def test_score_reviewers_requester_only_gives_no_candidates() -> None:
             total_files=1,
             commits_by_user={"ada": 3},
             total_commits=3,
-            requester="ada",
+            exclude={"ada"},
         )
         == []
     )
@@ -65,7 +67,7 @@ def test_score_reviewers_breaks_ties_by_user_id() -> None:
         total_files=1,
         commits_by_user={},
         total_commits=0,
-        requester="ada",
+        exclude={"ada"},
     )
     assert [(s.user, s.score) for s in out] == [("grace", 1.0), ("linus", 1.0)]
 
@@ -77,7 +79,7 @@ def test_score_reviewers_weights_change_the_order(monkeypatch: pytest.MonkeyPatc
             total_files=1,
             commits_by_user={"linus": 9},
             total_commits=10,
-            requester="ada",
+            exclude={"ada"},
         )
         return [s.user for s in out]
 
@@ -93,7 +95,7 @@ def test_score_reviewers_without_paths_or_commits_is_empty() -> None:
             total_files=0,
             commits_by_user={"grace": 0},
             total_commits=0,
-            requester="ada",
+            exclude={"ada"},
         )
         == []
     )
@@ -407,6 +409,32 @@ async def test_suggest_never_returns_a_login_two_members_claim(
         client, bound["ada"]["agent"], codeowners=None, authors={"linus@example.com": 1}
     )
     assert [(c["user"], c["github_login"]) for c in out["candidates"]] == [("linus", None)]
+
+
+async def test_suggest_never_offers_the_pull_requests_author(
+    client: httpx.AsyncClient, services: Services, bound: Team
+) -> None:
+    # Review of #69: only the person asking was left out, so asking about someone else's pull
+    # request could offer its author, whom GitHub refuses as a reviewer.
+    async def offered(**extra: Any) -> list[str]:
+        out = await _suggest_ok(
+            client,
+            bound["ada"]["agent"],
+            codeowners="*  @ada-gh @grace-gh\n",
+            authors={"linus@example.com": 1},
+            **extra,
+        )
+        return [c["user"] for c in out["candidates"]]
+
+    assert await offered() == ["grace", "linus"]
+    assert await offered(pr_author="Grace-GH") == ["linus"]
+    # Relay cannot tell who a bot or a stranger is; they are not candidates anyway.
+    for unknown in ("app/dependabot", "stranger"):
+        assert await offered(pr_author=unknown) == ["grace", "linus"]
+    async with services.db.session() as session:
+        made = await EventStore(session).query(types=["suggestion.made"], limit=10)
+    said = [e.payload.pr_author for e in made if isinstance(e.payload, SuggestionMade)]
+    assert sorted(said, key=str) == ["Grace-GH", None, "app/dependabot", "stranger"]
 
 
 async def test_suggest_limit_keeps_the_best(client: httpx.AsyncClient, bound: Team) -> None:
@@ -734,7 +762,7 @@ def test_candidates_are_ranked_before_their_scores_are_rounded() -> None:
         total_files=0,
         commits_by_user={"ada": 1, "grace": 1001, "linus": 1002},
         total_commits=10_000,
-        requester="mallory",
+        exclude={"mallory"},
     )
     assert [s.user for s in ranked] == ["linus", "grace", "ada"]
 

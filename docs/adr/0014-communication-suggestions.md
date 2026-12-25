@@ -28,8 +28,8 @@ Five constraints shape this.
 1. **A `suggest` tool that the agent calls; Relay never starts a review conversation.** One tool in
    the registry, with a `kind`. This ADR defines `kind="review"`; later kinds (blocked, milestone,
    collaborators) reuse the same request and event. The agent sends what it can see locally: the
-   repository, the pull request, the changed paths, a one-line summary, the text of the CODEOWNERS
-   and policy files, and the recent authors of the changed paths from `git log`. Relay matches
+   repository, the pull request and its author, the changed paths, a one-line summary, the text of
+   the CODEOWNERS and policy files, and the recent authors of the changed paths from `git log`. Relay matches
    CODEOWNERS patterns itself (the last matching pattern wins), so every agent gets the same
    answer.
 2. **The reply separates "is a review needed" from "who".**
@@ -43,8 +43,9 @@ Five constraints shape this.
    and says nothing.
 4. **Scoring is deterministic code in Relay.** Candidates are the code owners of the changed paths
    and the recent authors of those paths, each mapped to a Relay user by GitHub login or email,
-   minus the author. The authors of open pull requests that touch the same paths join them once
-   decision 6 is built. People who cannot be mapped are returned in `unmapped`, never guessed. A
+   minus the author and the person asking. The authors of open pull requests that touch the same
+   paths join them once decision 6 is built. People who cannot be mapped are returned in
+   `unmapped`, never guessed. A
    candidate's score is a weighted sum of ownership and familiarity (their recent share of commits
    on the changed paths). The weights are constants beside the scoring code, not settings: nobody
    has evidence yet for other values. `needs_review` is a rule: the repository policy, and whether

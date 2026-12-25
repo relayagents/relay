@@ -505,6 +505,7 @@ async def suggest(ctx: ToolContext, inp: SuggestInput) -> SuggestOutput:
             needs = NeedsReview(value=True, reason="changed files outside the ignore list")
             identities = {o for found in set(owners.values()) for o in found} | set(inp.authors)
             mapped, unmapped = await resolve_identities(session, identities)
+            author, _ = await resolve_identities(session, [inp.pr_author or ""])
             commits: dict[str, int] = {}
             for who, count in inp.authors.items():
                 if who in mapped:
@@ -514,7 +515,7 @@ async def suggest(ctx: ToolContext, inp: SuggestInput) -> SuggestOutput:
                 total_files=len(owners),
                 commits_by_user=commits,
                 total_commits=sum(inp.authors.values()),
-                requester=ctx.user_id,
+                exclude={ctx.user_id, *author.values()},
             )[: inp.limit]
             candidates = [
                 SuggestionCandidate(user=s.user, score=round(s.score, 3), reasons=list(s.reasons))
@@ -541,6 +542,7 @@ async def suggest(ctx: ToolContext, inp: SuggestInput) -> SuggestOutput:
                 kind=inp.kind,
                 repo=inp.repo,
                 pr=inp.pr,
+                pr_author=inp.pr_author,
                 paths=list(inp.paths),
                 summary=redact(inp.summary) if inp.summary else None,
                 needs_review=needs.value,
