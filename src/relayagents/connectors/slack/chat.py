@@ -8,6 +8,7 @@ from slack_sdk.web.async_client import AsyncWebClient
 from slack_sdk.web.async_slack_response import AsyncSlackResponse
 from sqlalchemy import select
 
+from relayagents.core.blocks import sections
 from relayagents.core.db import Database
 from relayagents.core.models import UserRow
 from relayagents.core.protocols import ChatMessageRef
@@ -57,7 +58,7 @@ class SlackChatApp:
         blks = blocks
         if attribution and blocks is None:
             blks = [
-                {"type": "section", "text": {"type": "mrkdwn", "text": text}},
+                *sections(text),
                 {
                     "type": "context",
                     "elements": [{"type": "mrkdwn", "text": f":robot_face: {attribution}"}],

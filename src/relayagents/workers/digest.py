@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from datetime import UTC, datetime, timedelta
 
+import structlog
+
 from relayagents.core.events import (
     ActionItemClosed,
     ActionItemUpdated,
@@ -23,6 +25,7 @@ from relayagents.tools.context import Services
 from relayagents.workers.standup import reports_closed_as_done
 
 DIGEST_ACTOR = Actor.system("relay.digest")
+log = structlog.get_logger()
 
 
 def build_digest(
@@ -129,8 +132,8 @@ async def post_digest(services: Services, *, hours: int = 24, now: datetime | No
                     attribution="posted by Relay (team digest)",
                 )
                 digest.channel, digest.message_ref = ref.channel, ref.ts
-            except Exception:
-                pass
+            except Exception as exc:
+                log.warning("digest.post_failed", error_type=type(exc).__name__)
         ev = Event.new(
             digest,
             actor=DIGEST_ACTOR,

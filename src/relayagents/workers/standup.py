@@ -28,6 +28,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from relayagents.core import approvals
+from relayagents.core.blocks import divide, sections
 from relayagents.core.events import (
     ActionItemClosed,
     ActionItemUpdated,
@@ -39,7 +40,7 @@ from relayagents.core.events import (
     StandupPosted,
 )
 from relayagents.core.indexing import index_later
-from relayagents.core.models import StandupClaimRow, UserRow
+from relayagents.core.models import ApprovalRow, StandupClaimRow, UserRow
 from relayagents.core.projections import list_items
 from relayagents.core.store import EventStore
 from relayagents.tools.context import Services
@@ -126,6 +127,9 @@ async def gather(
 
 
 def draft_blocks(draft: StandupDraft, *, approval_id: str | None = None) -> list[dict[str, Any]]:
+    """The draft for its owner to read, with buttons when a click on them can reach Relay. They
+    carry only the approval's id, because Slack allows a button 2000 characters."""
+
     def section(title: str, xs: list[str]) -> str:
         return f"*{title}*\n" + ("\n".join(f"• {x}" for x in xs) if xs else "• _nothing_")
 
@@ -138,15 +142,13 @@ def draft_blocks(draft: StandupDraft, *, approval_id: str | None = None) -> list
     )
     if draft.questions:
         text += "\n*Open questions*\n" + "\n".join(f"• {q}" for q in draft.questions)
-    payload = json.dumps({**draft.model_dump(), "approval_id": approval_id})
+    blocks = sections(
+        f":sunrise: *Standup draft for {draft.user_id}* (nothing posts until you click)\n{text}"
+    )
+    if approval_id is None:
+        return blocks
     return [
-        {
-            "type": "section",
-            "text": {
-                "type": "mrkdwn",
-                "text": f":sunrise: *Standup draft for {draft.user_id}* (nothing posts until you click)\n{text}",
-            },
-        },
+        *blocks,
         {
             "type": "actions",
             "block_id": "standup",
@@ -156,13 +158,13 @@ def draft_blocks(draft: StandupDraft, *, approval_id: str | None = None) -> list
                     "style": "primary",
                     "text": {"type": "plain_text", "text": "Approve & post"},
                     "action_id": "standup_approve",
-                    "value": payload,
+                    "value": approval_id,
                 },
                 {
                     "type": "button",
                     "text": {"type": "plain_text", "text": "Edit"},
                     "action_id": "standup_edit",
-                    "value": payload,
+                    "value": approval_id,
                 },
             ],
         },
@@ -222,6 +224,7 @@ async def submit(
             now=now,
         )
         if services.chat is not None:
+            draft = _stored_draft(row)  # what a click posts, which has secrets masked
             if services.chat.supports_actions:
                 ref = await services.chat.dm(
                     draft.user_id,
@@ -232,7 +235,7 @@ async def submit(
                 ref = await services.chat.dm(
                     draft.user_id,
                     f"Your standup draft is ready ({row.id}). Post it with `relay approvals approve {row.id}` or edit it with `relay standup submit`.",
-                    blocks=draft_blocks(draft, approval_id=row.id)[:1],
+                    blocks=draft_blocks(draft),
                 )
             row.chat_channel, row.chat_ts = ref.channel, ref.ts
         await session.commit()
@@ -413,9 +416,7 @@ async def post_approved_draft(
     post the draft stored in the approval's details."""
     if approval.action_type != "standup.post.draft" or approval.status != "approved":
         return None
-    draft = StandupDraft.model_validate(
-        approval.details.get("draft") or {"user_id": approval.requested_of}
-    )
+    draft = _stored_draft(approval)
     if draft.user_id != approval.requested_of:
         # The approver may post only their own standup, never one that names someone else.
         return None
@@ -428,10 +429,24 @@ async def post_approved_draft(
 # ---- Slack button handlers (called from api.slack.app) ----------------------------------------
 
 
-def _unpack(value: str) -> tuple[StandupDraft, str | None]:
-    raw = json.loads(value)
-    approval_id = raw.pop("approval_id", None)
-    return StandupDraft.model_validate(raw), approval_id
+async def _clicked_draft(
+    session: AsyncSession, approval_id: str, slack_user: str
+) -> tuple[ApprovalRow, UserRow] | str:
+    """The draft's approval and its owner, or why there is none for this person: ``not_yours``, or
+    ``missing`` when its commit failed after Slack took the DM (a later tick sent a fresh one)."""
+    row = await session.get(ApprovalRow, approval_id)
+    if row is None:
+        return "missing"
+    owner = await session.get(UserRow, row.requested_of)
+    if owner is None or owner.slack_user_id != slack_user:
+        return "not_yours"
+    return row, owner
+
+
+def _stored_draft(approval: ApprovalRow) -> StandupDraft:
+    return StandupDraft.model_validate(
+        approval.details.get("draft") or {"user_id": approval.requested_of}
+    )
 
 
 async def _approve_and_post(
@@ -439,21 +454,16 @@ async def _approve_and_post(
     session: AsyncSession,
     draft: StandupDraft,
     user: UserRow,
-    approval_id: str | None,
+    approval_id: str,
 ) -> Event | str:
     """Post the draft on the owner's click, or say why not: only the click that resolves the
     approval posts, so a double click, a Slack retry, or an earlier CLI approval cannot post twice,
-    and a draft past its expiry is not posted at all. A draft that names an approval with no row
-    (its commit failed after Slack took the DM; a later tick sent a fresh one) posts nothing."""
-    if approval_id:
-        try:
-            row, won = await approvals.resolve_once(
-                session, approval_id=approval_id, decision="approved", resolved_by=user.id
-            )
-        except KeyError:
-            return "missing"
-        if not won:
-            return row.status
+    and a draft past its expiry is not posted at all."""
+    row, won = await approvals.resolve_once(
+        session, approval_id=approval_id, decision="approved", resolved_by=user.id
+    )
+    if not won:
+        return row.status
     return await _post(services, session, draft, user, mode="draft", actor=Actor.human(user.id))
 
 
@@ -475,51 +485,66 @@ NOT_POSTED = {
 def _posted_blocks(ev: Event | str, *, edited: bool = False) -> tuple[str, list[dict[str, Any]]]:
     if isinstance(ev, str):
         emoji, text = NOT_POSTED.get(ev, (":warning:", f"This draft is {ev}; nothing was posted."))
-        return text, [{"type": "section", "text": {"type": "mrkdwn", "text": f"{emoji} {text}"}}]
+        return text, sections(f"{emoji} {text}")
     label = "Standup posted (edited)." if edited else "Standup posted."
-    return f"Standup posted ({ev.id}).", [
-        {
-            "type": "section",
-            "text": {"type": "mrkdwn", "text": f":white_check_mark: {label} `{ev.id}`"},
-        }
-    ]
+    return f"Standup posted ({ev.id}).", sections(f":white_check_mark: {label} `{ev.id}`")
 
 
-async def post_standup_from_draft(services: Services, body: dict[str, Any], client: Any) -> None:
-    draft, approval_id = _unpack(body["actions"][0]["value"])
-    async with services.db.session() as session:
-        user = await session.get(UserRow, draft.user_id)
-        if user is None or user.slack_user_id != body["user"]["id"]:
-            await client.chat_postEphemeral(
-                channel=body["channel"]["id"],
-                user=body["user"]["id"],
-                text="Only the owner can post their standup.",
-            )
-            return
-        ev = await _approve_and_post(services, session, draft, user, approval_id)
-        await session.commit()
-    text, blocks = _posted_blocks(ev)
+async def _replace_draft(client: Any, body: dict[str, Any], outcome: Event | str) -> None:
+    text, blocks = _posted_blocks(outcome)
     await client.chat_update(
         channel=body["channel"]["id"], ts=body["message"]["ts"], text=text, blocks=blocks
     )
 
 
-async def open_standup_edit_modal(services: Services, body: dict[str, Any], client: Any) -> None:
-    draft, approval_id = _unpack(body["actions"][0]["value"])
+async def _refuse(client: Any, body: dict[str, Any], why: str) -> None:
+    if why != "not_yours":
+        await _replace_draft(client, body, why)
+        return
+    await client.chat_postEphemeral(
+        channel=body["channel"]["id"],
+        user=body["user"]["id"],
+        text="Only the owner can edit or post their standup.",
+    )
 
-    def field(block_id: str, label: str, xs: list[str]) -> dict[str, Any]:
-        return {
-            "type": "input",
-            "block_id": block_id,
-            "label": {"type": "plain_text", "text": label},
-            "optional": True,
-            "element": {
-                "type": "plain_text_input",
-                "multiline": True,
-                "action_id": "v",
-                "initial_value": "\n".join(xs),
-            },
-        }
+
+async def post_standup_from_draft(services: Services, body: dict[str, Any], client: Any) -> None:
+    async with services.db.session() as session:
+        found = await _clicked_draft(session, body["actions"][0]["value"], body["user"]["id"])
+        if isinstance(found, str):
+            await _refuse(client, body, found)
+            return
+        row, owner = found
+        ev = await _approve_and_post(services, session, _stored_draft(row), owner, row.id)
+        await session.commit()
+    await _replace_draft(client, body, ev)
+
+
+async def open_standup_edit_modal(services: Services, body: dict[str, Any], client: Any) -> None:
+    async with services.db.session() as session:
+        found = await _clicked_draft(session, body["actions"][0]["value"], body["user"]["id"])
+    if isinstance(found, str):
+        await _refuse(client, body, found)
+        return
+    row, _ = found
+    draft = _stored_draft(row)
+
+    def fields(name: str, label: str, xs: list[str]) -> list[dict[str, Any]]:
+        return [
+            {
+                "type": "input",
+                "block_id": f"{name}_{n}",
+                "label": {"type": "plain_text", "text": f"{label} (continued)" if n else label},
+                "optional": True,
+                "element": {
+                    "type": "plain_text_input",
+                    "multiline": True,
+                    "action_id": "v",
+                    "initial_value": part,
+                },
+            }
+            for n, part in enumerate(divide("\n".join(xs)))
+        ]
 
     await client.views_open(
         trigger_id=body["trigger_id"],
@@ -528,9 +553,7 @@ async def open_standup_edit_modal(services: Services, body: dict[str, Any], clie
             "callback_id": "standup_edit_submit",
             "private_metadata": json.dumps(
                 {
-                    "user_id": draft.user_id,
-                    "cited_event_ids": draft.cited_event_ids,
-                    "approval_id": approval_id,
+                    "approval_id": row.id,
                     "channel": body["channel"]["id"],
                     "ts": body["message"]["ts"],
                 }
@@ -538,34 +561,37 @@ async def open_standup_edit_modal(services: Services, body: dict[str, Any], clie
             "title": {"type": "plain_text", "text": "Edit standup"},
             "submit": {"type": "plain_text", "text": "Post"},
             "blocks": [
-                field("done", "Done", draft.done),
-                field("doing", "Doing", draft.doing),
-                field("blocked", "Blocked", draft.blocked),
+                *fields("done", "Done", draft.done),
+                *fields("doing", "Doing", draft.doing),
+                *fields("blocked", "Blocked", draft.blocked),
             ],
         },
     )
 
 
 async def post_standup_from_modal(services: Services, body: dict[str, Any], client: Any) -> None:
-    meta = json.loads(body["view"]["private_metadata"])
-    values = body["view"]["state"]["values"]
+    view = body["view"]
+    meta = json.loads(view["private_metadata"])
 
-    def lines(block_id: str) -> list[str]:
-        raw = (values.get(block_id, {}).get("v", {}).get("value") or "").strip()
+    def lines(name: str) -> list[str]:
+        # In the order the modal showed them, which Slack does not promise for the values.
+        ids = [b["block_id"] for b in view["blocks"] if b["block_id"].split("_")[0] == name]
+        raw = "\n".join(view["state"]["values"][i]["v"]["value"] or "" for i in ids)
         return [ln.strip("• ").strip() for ln in raw.splitlines() if ln.strip()]
 
-    draft = StandupDraft(
-        user_id=meta["user_id"],
-        done=lines("done"),
-        doing=lines("doing"),
-        blocked=lines("blocked"),
-        cited_event_ids=meta["cited_event_ids"],
-    )
     async with services.db.session() as session:
-        user = await session.get(UserRow, draft.user_id)
-        if user is None or user.slack_user_id != body["user"]["id"]:
+        found = await _clicked_draft(session, meta["approval_id"], body["user"]["id"])
+        if isinstance(found, str):
             return
-        ev = await _approve_and_post(services, session, draft, user, meta.get("approval_id"))
+        row, owner = found
+        draft = StandupDraft(
+            user_id=owner.id,
+            done=lines("done"),
+            doing=lines("doing"),
+            blocked=lines("blocked"),
+            cited_event_ids=_stored_draft(row).cited_event_ids,
+        )
+        ev = await _approve_and_post(services, session, draft, owner, row.id)
         await session.commit()
     text, blocks = _posted_blocks(ev, edited=True)
     with contextlib.suppress(Exception):

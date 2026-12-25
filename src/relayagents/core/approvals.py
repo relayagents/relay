@@ -15,6 +15,7 @@ from typing import Any, cast
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from relayagents.core.blocks import quote, sections
 from relayagents.core.events import (
     Actor,
     ApprovalDecision,
@@ -35,16 +36,12 @@ def approval_blocks(
 ) -> list[dict[str, Any]]:
     """Slack Block Kit for an approval request. Buttons carry the approval id; without Socket Mode
     the message explains how to resolve from the CLI instead."""
-    header = {
-        "type": "section",
-        "text": {
-            "type": "mrkdwn",
-            "text": f":lock: *Approval requested* by `{requester}`\n> {action}\n_policy: `{action_type}`_ · `{approval_id}`",
-        },
-    }
+    header = sections(
+        f":lock: *Approval requested* by `{requester}`\n{quote(action)}\n_policy: `{action_type}`_ · `{approval_id}`"
+    )
     if not interactive:
         return [
-            header,
+            *header,
             {
                 "type": "context",
                 "elements": [
@@ -56,7 +53,7 @@ def approval_blocks(
             },
         ]
     return [
-        header,
+        *header,
         {
             "type": "actions",
             "block_id": f"approval:{approval_id}",
@@ -93,13 +90,7 @@ def settled_message(row: ApprovalRow, *, by: str | None = None) -> tuple[str, li
     if row.status == "expired":
         head += ", nobody answered in time. Nothing was done"
     action = row.edited_action or row.action
-    blocks = [
-        {
-            "type": "section",
-            "text": {"type": "mrkdwn", "text": f"{head}\n> {action}\n`{row.id}`"},
-        }
-    ]
-    return f"{head}: {action}", blocks
+    return f"{head}: {action}", sections(f"{head}\n{quote(action)}\n`{row.id}`")
 
 
 async def update_chat(chat: ChatApp | None, row: ApprovalRow, *, by: str | None = None) -> None:
