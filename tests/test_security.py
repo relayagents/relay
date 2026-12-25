@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import httpx
+import pytest
 
 from relayagents.api.auth import DEFAULT_SCOPES, mint_token
 from relayagents.api.routes.users import approve_device
@@ -90,6 +91,59 @@ async def test_add_user_does_not_reissue_tokens_for_existing_users(
     assert (
         await client.post("/v1/users", json={"id": "relay", "display_name": "x"}, headers=admin)
     ).status_code == 400
+
+
+@pytest.mark.parametrize(
+    "login",
+    [
+        "grace;id",
+        "$(id)",
+        "--repo",
+        "grace hopper",
+        "grace-gh\n",  # `$` in a pattern would let this through
+        "org/team",
+        "@grace-gh",
+        "gräce",
+        "a" * 40,
+    ],
+)
+async def test_a_login_github_could_not_have_issued_is_refused(
+    client: httpx.AsyncClient,
+    team,  # type: ignore[no-untyped-def]
+    login: str,
+) -> None:
+    # `suggest` hands a member's login to teammates' agents, which put it in a `gh` command.
+    human = auth(team["ada"]["human"])  # ada is the admin
+    r = await client.patch("/v1/me", json={"github_login": login}, headers=human)
+    assert r.status_code == 422 and "GitHub login" in r.json()["detail"][0]["msg"], r.text
+    r = await client.post(
+        "/v1/users",
+        json={"id": "mallory", "display_name": "M", "github_login": login},
+        headers=human,
+    )
+    assert r.status_code == 422 and "GitHub login" in r.json()["detail"][0]["msg"], r.text
+    assert (await client.get("/v1/me", headers=human)).json()["user"]["github_login"] is None
+
+
+async def test_a_github_login_can_be_set_kept_and_emptied(client: httpx.AsyncClient, team) -> None:  # type: ignore[no-untyped-def]
+    human = auth(team["ada"]["human"])
+    # In order: set it, leave it alone with null, set the shortest and the longest, empty it.
+    for sent, stored in (
+        ("Ada-GH", "Ada-GH"),
+        (None, "Ada-GH"),
+        ("a", "a"),
+        ("a" * 39, "a" * 39),
+        ("", ""),
+    ):
+        r = await client.patch("/v1/me", json={"github_login": sent}, headers=human)
+        assert r.status_code == 200 and r.json()["github_login"] == stored, r.text
+    for uid, sent in (("nora", None), ("olga", ""), ("pia", "pia-gh")):
+        r = await client.post(
+            "/v1/users",
+            json={"id": uid, "display_name": uid, "github_login": sent},
+            headers=human,
+        )
+        assert r.status_code == 201 and r.json()["user"]["github_login"] == sent, r.text
 
 
 async def test_agents_cannot_change_identity_bindings(client: httpx.AsyncClient, team) -> None:  # type: ignore[no-untyped-def]

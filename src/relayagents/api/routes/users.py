@@ -23,6 +23,7 @@ from relayagents.api.auth import (
     revoke_token,
 )
 from relayagents.core.events import Actor, Event, UserUpdated
+from relayagents.core.identity import is_github_login
 from relayagents.core.models import AgentRow, ApiTokenRow, DeviceCodeRow, UserRow
 from relayagents.core.store import EventStore
 from relayagents.tools.context import Principal, Services
@@ -53,6 +54,18 @@ def _known_timezone(tz: str) -> str:
 
 
 Timezone = Annotated[str, AfterValidator(_known_timezone)]
+
+
+def _github_login(login: str) -> str:
+    """`suggest` gives this to other people's agents for a `gh` command. Empty means unset."""
+    if login and not is_github_login(login):
+        raise ValueError(
+            f"not a GitHub login: {login!r}; use 1 to 39 letters, digits, or hyphens, without the @"
+        )
+    return login
+
+
+GithubLogin = Annotated[str, AfterValidator(_github_login)]
 
 
 class UserOut(BaseModel):
@@ -106,7 +119,7 @@ class UserSettingsIn(BaseModel):
     standup_time: str | None = Field(default=None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
     timezone: Timezone | None = None
     slack_user_id: str | None = None
-    github_login: str | None = None
+    github_login: GithubLogin | None = None
 
 
 @router.patch("/me")
@@ -165,7 +178,7 @@ class AddUserIn(BaseModel):
     display_name: str
     email: str | None = None
     slack_user_id: str | None = None
-    github_login: str | None = None
+    github_login: GithubLogin | None = None
     timezone: Timezone = "UTC"
     is_admin: bool = False
     reissue: bool = Field(
