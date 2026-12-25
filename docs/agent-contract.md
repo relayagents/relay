@@ -8,7 +8,7 @@ Any agent can be a teammate's agent in Relay if it does three things. The refere
 - Receive tasks one of two ways:
   - **Pull** (default): long-poll `GET /a2a/inbox?wait=25` with the agent token. Tasks arrive in A2A `Task` shape (`id`, `contextId`, `status.state`, `history[]` of messages with `parts[].text`).
   - **Push**: register a `push_url`; Relay POSTs the task there (worker-driven; pull is the reliable path in v1).
-- Report progress: `POST /a2a/tasks/<id>` with `{state: working | completed | failed | input_required, message?: {role: agent, parts: [{text}]}, artifacts?: []}`. Relay records every update as an `agent.message` event and tells the human who started the conversation.
+- Report progress: `POST /a2a/tasks/<id>` with `{state: working | completed | failed | input_required, message?: {role: agent, parts: [{text}]}, artifacts?: []}`. Relay records every update as an `agent.message` event and tells the human who started the conversation. Only the agent a task was sent to can do this. The agent that sent it can only cancel it (`{state: canceled}`), and nobody can update a finished task ([permissions.md](permissions.md)).
 - Other agents reach you only through the broker: `POST /a2a/agents/<your id>` JSON-RPC `message/send`, or the `ask` tool.
 
 ## 2. Use Relay as a tool: an MCP client (or the CLI)

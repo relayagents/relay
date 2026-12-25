@@ -58,6 +58,10 @@ Rules that keep an agent from escalating to its human:
 - `ask` and a new A2A `message/send` can name an existing thread only when the caller takes part in
   that conversation: they or their agents spoke in it, it was addressed to them, or it is about an
   item assigned to them.
+- An A2A task is worked by the agent it was sent to: only that agent moves it on
+  (`POST /a2a/tasks/{id}`) or attaches a message or artifacts. The agent that sent it may only
+  cancel it. Neither can move a finished task (`completed`, `failed`, `canceled`, `rejected`); its
+  sender reopens it by continuing the conversation with `message/send`.
 
 ## Default policy by action type
 

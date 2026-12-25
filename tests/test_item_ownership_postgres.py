@@ -13,6 +13,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
+from relayagents.api.a2a_broker.broker import update_task
 from relayagents.core.config import Settings
 from relayagents.core.db import Database
 from relayagents.core.events import (
@@ -127,6 +128,36 @@ async def test_two_callers_cannot_both_create_one_item_id(
         assert await EventStore(session).query(types=["action_item.created"]) == []
         item = await session.get(ActionItemRow, "item_new")
         assert item is not None and item.title == "Ship the cache"
+
+
+async def test_a_task_that_is_canceled_meanwhile_cannot_be_completed(
+    client: httpx.AsyncClient, services, team
+) -> None:  # type: ignore[no-untyped-def]
+    # #64: a finished task stays finished, also when both sides update it at the same moment.
+    send = {"method": "message/send", "params": {"message": {"parts": [{"text": "deploy?"}]}}}
+    r = await client.post(
+        "/a2a/agents/grace.claude-code", json=send, headers=auth(team["ada"]["agent"])
+    )
+    task_id = r.json()["result"]["id"]
+    async with services.db.session() as cancel, services.db.session() as watch:
+        await update_task(
+            cancel,
+            agent_actor=Actor.agent("ada.claude-code"),
+            task_id=task_id,
+            state="canceled",
+            message=None,
+        )
+        complete = asyncio.create_task(
+            client.post(
+                f"/a2a/tasks/{task_id}",
+                json={"state": "completed"},
+                headers=auth(team["grace"]["agent"]),
+            )
+        )
+        await _blocked(watch)
+        await cancel.commit()
+        r = await complete
+    assert r.status_code == 400 and "already canceled" in r.json()["detail"], r.text
 
 
 async def test_a_replay_does_not_leave_items_unowned_meanwhile(
