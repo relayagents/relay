@@ -8,9 +8,12 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import AfterValidator, BaseModel
 
 from relayagents.api.auth import events_read_principal, events_write_principal, get_services
-from relayagents.core.events import EVENT_TYPES, Event
+from relayagents.core.events import EVENT_TYPES, ActionItemClosed, ActionItemUpdated, Event
 from relayagents.core.indexing import index_later
+from relayagents.core.models import ActionItemRow
+from relayagents.core.permissions import may_change_item
 from relayagents.core.projections import apply as project
+from relayagents.core.projections import item_owner
 from relayagents.core.store import EventStore, check_since, parse_since
 from relayagents.tools.context import Principal, Services
 
@@ -70,6 +73,18 @@ async def append_event(
     except Exception as exc:
         raise HTTPException(422, str(exc)) from exc
     async with services.db.session() as session:
+        if isinstance(event.payload, ActionItemUpdated | ActionItemClosed):
+            # locked, so a concurrent reassignment cannot land between this check and the change
+            item = await session.get(ActionItemRow, event.payload.item_id, with_for_update=True)
+            if item is None:
+                raise HTTPException(404, f"no such action item: {event.payload.item_id}")
+            owner = await item_owner(session, item)
+            if not may_change_item(owner, principal.user_id):
+                raise HTTPException(
+                    403,
+                    f"action item {event.payload.item_id} is assigned to {owner}; "
+                    "only they can change it",
+                )
         await EventStore(session).append(event)
         await project(session, event)
         await session.commit()

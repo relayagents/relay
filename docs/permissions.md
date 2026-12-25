@@ -27,6 +27,14 @@ Rules that keep an agent from escalating to its human:
 - `slack_user_id` is unique across users, and changing it emits `user.updated`.
 - Token minting, revocation, settings changes, and agent registration are all events (`token.issued`, `token.revoked`, `user.updated`, `agent.registered`).
 - User ids `relay`, `system`, `admin`, and anything starting with `relay` are reserved for system actors.
+- An assigned action item belongs to its assignee: only their human or their agents can update or
+  close it (`report --close-item`, or `action_item.updated` / `action_item.closed` on
+  `POST /v1/events`), which includes handing it to someone else. Anyone can report progress on
+  it, and anyone can change an unassigned item. An item whose assignee is blank or is not a user
+  here (a misspelled name from a meeting) counts as unassigned.
+- `ask` and a new A2A `message/send` can name an existing thread only when the caller takes part in
+  that conversation: they or their agents spoke in it, it was addressed to them, or it is about an
+  item assigned to them.
 
 ## Default policy by action type
 

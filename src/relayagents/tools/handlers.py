@@ -27,9 +27,9 @@ from relayagents.core.events import (
 from relayagents.core.ids import new_id
 from relayagents.core.indexing import index_later
 from relayagents.core.models import ActionItemRow, DecisionRow, UserRow
-from relayagents.core.permissions import is_forbidden, policy_for
+from relayagents.core.permissions import is_forbidden, may_change_item, policy_for
 from relayagents.core.projections import apply as project
-from relayagents.core.projections import decision_meetings, list_decisions, list_items
+from relayagents.core.projections import decision_meetings, item_owner, list_decisions, list_items
 from relayagents.core.protocols import MemoryHit
 from relayagents.core.redact import redact
 from relayagents.core.store import EventStore, parse_since
@@ -162,9 +162,18 @@ async def report(ctx: ToolContext, inp: ReportInput) -> ReportOutput:
         raise ToolError("close_item requires item_id")
     async with ctx.db.session() as session:
         # Check before appending: the log is append-only, so a report or closure pointing at an
-        # item that does not exist could never be taken back.
-        if inp.item_id and await session.get(ActionItemRow, inp.item_id) is None:
-            raise ToolError(f"no such action item: {inp.item_id}")
+        # item that does not exist, or a closure that was not allowed, could never be taken back.
+        # A closure locks the item, so a concurrent reassignment cannot land after the check.
+        if inp.item_id:
+            item = await session.get(ActionItemRow, inp.item_id, with_for_update=inp.close_item)
+            if item is None:
+                raise ToolError(f"no such action item: {inp.item_id}")
+            if inp.close_item:
+                owner = await item_owner(session, item)
+                if not may_change_item(owner, ctx.user_id):
+                    raise ToolError(
+                        f"action item {item.id} is assigned to {owner}; only they can close it"
+                    )
         store = EventStore(session)
         thread = inp.item_id
         ev = Event.new(
@@ -210,6 +219,11 @@ async def ask(ctx: ToolContext, inp: AskInput) -> AskOutput:
         agent = await broker.agent_for_user(session, target_user)
         question_id = new_id("q")
         thread_id = inp.thread_id or new_id("thr")
+        if inp.thread_id:
+            try:
+                await broker.check_thread(session, inp.thread_id, ctx.actor)
+            except broker.BrokerError as exc:
+                raise ToolError(str(exc)) from exc
         task = None
         if agent is not None:
             msg = Message.from_text(
@@ -224,6 +238,7 @@ async def ask(ctx: ToolContext, inp: AskInput) -> AskOutput:
                 message=msg,
                 metadata={"question_id": question_id},
                 surfaced_to=[target_user],
+                thread_checked=True,
             )
         q = Event.new(
             QuestionOpened(question_id=question_id, text=inp.question, asked_of=target_user),

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from relayagents.core.events import (
@@ -18,7 +18,7 @@ from relayagents.core.events import (
     DecisionMade,
     Event,
 )
-from relayagents.core.models import ActionItemRow, DecisionRow, EventRow, MeetingRow
+from relayagents.core.models import ActionItemRow, DecisionRow, EventRow, MeetingRow, UserRow
 from relayagents.core.store import EventStore
 
 
@@ -84,6 +84,11 @@ async def apply(session: AsyncSession, event: Event) -> None:
 
 
 async def rebuild(session: AsyncSession, store: EventStore) -> int:
+    if session.get_bind().dialect.name == "postgresql":
+        # Changes to an item lock its row and check its owner. Make them wait for the whole rebuild:
+        # a row deleted here would otherwise look like an item that belongs to nobody. Plain reads
+        # go on. Decisions first, as extraction writes them, or the two would wait for each other.
+        await session.execute(text("LOCK TABLE decisions, action_items IN EXCLUSIVE MODE"))
     await session.execute(delete(ActionItemRow))
     await session.execute(delete(DecisionRow))
     n = 0
@@ -105,6 +110,17 @@ async def list_items(
         stmt = stmt.where(ActionItemRow.status == status)
     stmt = stmt.order_by(ActionItemRow.updated_at.desc()).limit(limit)
     return list((await session.scalars(stmt)).all())
+
+
+async def item_owner(session: AsyncSession, item: ActionItemRow) -> str | None:
+    """The user an item belongs to, or None when it is nobody's.
+
+    Extraction takes assignees from the meeting's participants, which are not checked against
+    users. A blank or misspelled assignee is therefore nobody: owned by a name no one can sign in
+    as, the item could never be closed or reassigned.
+    """
+    user = await session.get(UserRow, item.assignee) if item.assignee else None
+    return user.id if user else None
 
 
 async def list_decisions(
