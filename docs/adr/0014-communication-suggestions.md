@@ -44,8 +44,8 @@ Five constraints shape this.
 4. **Scoring is deterministic code in Relay.** Candidates are the code owners of the changed paths
    and the recent authors of those paths, each mapped to a Relay user by GitHub login or email,
    minus the author and the person asking. The authors of open pull requests that touch the same
-   paths join them once decision 6 is built. People who cannot be mapped are returned in
-   `unmapped`, never guessed. A
+   paths could join them now that decision 6 is built; that is left for later. People who cannot be
+   mapped are returned in `unmapped`, never guessed. A
    candidate's score is a weighted sum of ownership and familiarity (their recent share of commits
    on the changed paths). The weights are constants beside the scoring code, not settings: nobody
    has evidence yet for other values. `needs_review` is a rule: the repository policy, and whether
@@ -58,15 +58,17 @@ Five constraints shape this.
    changed paths, and a new `pr.updated` event is written when that set changes. Draft pull
    requests are tracked for overlap and still left out of standups and digests.
 7. **Overlap is noticed by Relay and sent to people, once.** After each poll a worker compares the
-   changed paths of open pull requests by different authors. A new pair writes `overlap.detected`
-   and sends each author one direct message through `ChatApp`, naming the other pull request and
-   the shared files. Ignored paths (lockfiles, generated files) never count. The same pair is not
-   announced twice.
+   changed paths of open pull requests by different authors. A new pair writes `overlap.detected`.
+   Each author then gets one direct message through `ChatApp` per poll, naming all their new pairs
+   and the shared files, so that one wide change is one message and not one per pull request.
+   Ignored paths never count; that is lockfiles unless the repository lists its own. The same pair
+   is not announced twice. The events are saved before the messages go out, and a message that
+   fails is not repeated: a lost heads-up costs less than a repeated one.
 8. **Policy lives in the repository**, in `.relay/policy.toml`: review suggestions `off` or
    `suggest`, ignore globs, and whether a review request goes out on GitHub or in chat. The agent
    reads it locally. Decision 7 adds a switch for overlap messages (`off` or `dm`), which the
-   watcher will read with its read-only token. Requesting a reviewer on GitHub is a new
-   approval-gated action under the user's own token (`github.pr.request_review`).
+   watcher reads from the default branch with its read-only token. Requesting a reviewer on GitHub
+   is a new approval-gated action under the user's own token (`github.pr.request_review`).
 
 **Deferred: learning from outcomes.** The first version records what Relay suggested, not what the
 person then did. Recording that (accepted, picked someone else, declined and why), and scaling a

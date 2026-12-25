@@ -6,8 +6,8 @@ it sends nothing to anyone, and the person decides. Why it works this way:
 [ADR-0014](adr/0014-communication-suggestions.md).
 
 Only `kind = "review"` exists today, and Relay does not learn from what people do with a
-suggestion yet. Overlapping pull requests, and the watcher they need, come next
-([roadmap](roadmap.md)).
+suggestion yet. The [PR watcher](pr-watcher.md) tells authors when their pull requests touch the
+same files; it does not feed this ranking.
 
 ## The flow
 
@@ -106,7 +106,8 @@ ignore = []             # patterns for files that never need a reviewer, e.g. ["
 ```
 
 `ignore` patterns use the CODEOWNERS dialect. An unknown key or value is an error, not a default:
-a misspelled `mode` must not leave suggestions switched on.
+a misspelled `mode` must not leave suggestions switched on. The same file may have an `[overlap]`
+section, which only the [PR watcher](pr-watcher.md#tune-it-per-repository) reads.
 
 ## What to keep in mind
 

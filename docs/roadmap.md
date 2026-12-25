@@ -14,44 +14,40 @@ Update this file when you finish or reprioritize something; it is the handoff be
 - October 2026: no per-user remote agent; Relay routes items and asks to people in Slack; standups
   scheduled by the workers; add-user mints the human token only (ADR-0011, supersedes ADR-0004).
 
+## Done (December 2026)
+
+- [Reviewer suggestions](suggestions.md) and the [PR watcher](pr-watcher.md) (ADR-0011 and
+  ADR-0014). Watched PRs appear in standups and digests, and authors get a direct message when
+  their PRs touch the same files.
+
 ## Next, in order
 
-1. **Pull-request watcher** (ADR-0011, decision 5). Workers poll the team's repositories with a
-   read-only token, one poll per repository at a time, and record `pr.opened`, `pr.merged`, and
-   `pr.closed` with the PR's author as actor, starting from current state with no backfill. The
-   same PR adds a `pr.*` branch to the standup `gather()` (merged under Done, opened under Doing)
-   and counts merges in the digest. Nothing is posted to Slack. Polling only; a webhook
-   accelerator needs a public URL.
-2. **Cheaper or local models for the non-coding work** (#25). Extraction and embeddings do not need
+1. **Cheaper or local models for the non-coding work** (#25). Extraction and embeddings do not need
    a frontier model; standups and digests make no model calls. Both already accept an
    OpenAI-compatible endpoint via `OPENAI_BASE_URL` (vLLM, Ollama) or a cheap API tier. The one
    code change: make the embedding dimension configurable (currently fixed at 1536 in
    `core/models.py`) with a migration, since local embedding models are often 768 or 1024.
    Add `docs/models.md`: which model where, and how to point at a local server.
-3. **First real boot** (#26) on a lab machine (Tailscale-only is fine while Google Workspace is
+2. **First real boot** (#26) on a lab machine (Tailscale-only is fine while Google Workspace is
    deferred) or a small VPS. Run `scripts/bootstrap.sh`, upload `fixtures/transcript_sample.json`,
    watch the summary land in Slack, add one teammate and connect their coding agent in one project.
    Expect the `workspace-mcp` env vars to need fixes. Then tag `v0.1.0` so the release workflow
    publishes images.
-4. **Team concept (ADR first)** (#27). A `team` is a Slack channel plus, optionally, a calendar;
+3. **Team concept (ADR first)** (#27). A `team` is a Slack channel plus, optionally, a calendar;
    users belong to teams; events, meetings, and digests carry a nullable `team_id`; the per-team
    channel replaces the single `SLACK_TEAM_CHANNEL`. Setup must stay at three actions: invite the
    bot to a channel, share a calendar, add members. Slack is a surface, not a source of record
    (ADR-0009).
-5. **Calendar-driven meetings** (#28). A bot user with its own Google grant in `workspace-mcp` reads
+4. **Calendar-driven meetings** (#28). A bot user with its own Google grant in `workspace-mcp` reads
    the team calendar, creates the meeting record ahead of time with attendees mapped by email, posts
    the link to the channel, and after the meeting pulls the transcript or recording into ingest.
    Creating a meeting link is a write and goes through the requester's grant and an approval.
-6. **Vendor meeting notes as an ingest source** (#29). Gemini Meet notes (and Slackbot recaps where
+5. **Vendor meeting notes as an ingest source** (#29). Gemini Meet notes (and Slackbot recaps where
    a team has Business+) enter the same extraction path as a transcript.
-7. **Overlapping pull requests** ([ADR-0014](adr/0014-communication-suggestions.md), decisions 6
-   and 7). Reviewer suggestions shipped first because the agent can supply everything they need
-   ([suggestions.md](suggestions.md)). Overlap needs Relay to see open pull requests, so it
-   follows the watcher in ADR-0011: the watcher records each pull request's changed paths and
-   tracks drafts, a worker compares paths across open pull requests by different authors, and each
-   author gets one direct message per overlapping pair. Authors of overlapping pull requests then
-   become a third source of reviewer candidates. Learning from what people do with a suggestion is
-   deferred until people use them (same ADR).
+6. **Open pull requests as a source of reviewers** ([ADR-0014](adr/0014-communication-suggestions.md),
+   decision 4). `suggest` could also rank people whose open pull requests touch the same files, now
+   that the watcher records them. Learning from what people do with a suggestion is deferred until
+   people use them (same ADR).
 
 ## Known gaps, accepted for now
 

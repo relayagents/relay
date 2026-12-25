@@ -98,12 +98,13 @@ Four constraints shape the step.
      like a sync position, not team memory; `relay replay` rebuilds the `pull_requests` projection
      from the events and leaves the cursor alone.
    - Three event types, all with `source="github"`: `pr.opened`, `pr.merged`, `pr.closed`
-     (closed without merging). The **actor is the PR's author, as the mapped Relay user**, when
-     the GitHub login is bound to one (`users.github_login`), so each event lands in the author's
-     record. Whoever merged or closed it is in the payload. `source` records that Relay observed
-     the act on GitHub rather than the person acting in Relay. Unmapped logins fall back to the
-     system actor `relay.github` with the login in the payload. Draft PRs are ignored until they
-     are marked ready for review, which is when `pr.opened` is recorded. Bot authors are skipped.
+     (closed without merging). The **actor is `relay.github`, and the author's GitHub login is in
+     the payload**. Standups, digests and messages look up which Relay user the login is bound to
+     (`users.github_login`) when they are written. *(Changed when it was built. The actor was to be
+     the mapped user, but a login is whatever a member typed in (#27) and the log is permanent. Now
+     correcting a login also corrects what is shown.)* Draft PRs are ignored until they are marked
+     ready for review, which is when `pr.opened` is recorded; [ADR-0014](0014-communication-suggestions.md)
+     adds `pr.updated`, which tracks them for overlap. Bot authors are skipped.
    - **Standups and digests need code, not just events.** The standup `gather()` reads only item
      closures, reports, and blocked updates and skips every other event, so the watcher PR also
      adds a `pr.*` branch there: `pr.merged` goes under Done, `pr.opened` under Doing, and
