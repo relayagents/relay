@@ -1,4 +1,4 @@
-"""Item ownership under concurrency. SQLite has no row locks, so this needs PostgreSQL."""
+"""What a caller may publish, under concurrency. SQLite has no row locks, so this needs PostgreSQL."""
 
 from __future__ import annotations
 
@@ -13,6 +13,9 @@ from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
+from relayagents.api.a2a_broker.broker import update_task
+from relayagents.api.a2a_broker.types import Message, Part
+from relayagents.api.routes.events import _authorize
 from relayagents.core.config import Settings
 from relayagents.core.db import Database
 from relayagents.core.events import (
@@ -21,8 +24,10 @@ from relayagents.core.events import (
     Actor,
     DecisionMade,
     Event,
+    Payload,
+    QuestionOpened,
 )
-from relayagents.core.models import ActionItemRow
+from relayagents.core.models import A2ATaskRow, ActionItemRow
 from relayagents.core.projections import apply, rebuild
 from relayagents.core.store import EventStore
 from relayagents.tools.rest import TOOLS_PREFIX
@@ -67,7 +72,7 @@ async def test_a_closure_that_races_a_reassignment_is_refused(
 ) -> None:  # type: ignore[no-untyped-def]
     # Grace hands the item to Linus while her agent closes it. The closure used to pass its check
     # on the old assignee, wait for the reassignment to commit, and then close Linus's item.
-    await create_item(client, team["ada"]["human"], "item_race", "grace")
+    await create_item(services, "item_race", "grace")
     url, body = {
         "report": (
             f"{TOOLS_PREFIX}/report",
@@ -99,12 +104,159 @@ async def test_a_closure_that_races_a_reassignment_is_refused(
         assert item is not None and (item.assignee, item.status) == ("linus", "open")
 
 
+async def test_two_callers_cannot_both_create_one_item_id(
+    client: httpx.AsyncClient, services, team
+) -> None:  # type: ignore[no-untyped-def]
+    # The check for a taken id cannot see a creation that has not committed yet. The projection's
+    # primary key can, and the event must not stay in the log when it does.
+    payload = {"type": "action_item.created", "item_id": "item_new", "title": "Mine"}
+    async with services.db.session() as first, services.db.session() as watch:
+        await apply(
+            first,
+            Event.new(
+                ActionItemCreated(item_id="item_new", title="Ship the cache", assignee="grace"),
+                actor=Actor.system("relay.extractor"),
+                source="meeting",
+            ),
+        )
+        second = asyncio.create_task(
+            client.post(
+                "/v1/events", json={"payload": payload}, headers=auth(team["linus"]["agent"])
+            )
+        )
+        await _blocked(watch)
+        await first.commit()
+        r = await second
+    assert r.status_code == 409, r.text
+    async with services.db.session() as session:
+        assert await EventStore(session).query(types=["action_item.created"]) == []
+        item = await session.get(ActionItemRow, "item_new")
+        assert item is not None and item.title == "Ship the cache"
+
+
+async def test_questions_are_looked_up_in_the_event_payload(
+    client: httpx.AsyncClient, team
+) -> None:  # type: ignore[no-untyped-def]
+    # The lookup reads a JSON field, which PostgreSQL and SQLite each do their own way.
+    r = await client.post(
+        f"{TOOLS_PREFIX}/ask",
+        json={"user": "grace", "question": "Ship it?"},
+        headers=auth(team["ada"]["agent"]),
+    )
+    question = r.json()["question_id"]
+    for who, question_id, status in (
+        ("linus", question, 403),
+        ("grace", "q_nope", 404),
+        ("grace", question, 201),
+    ):
+        payload = {"type": "question.answered", "question_id": question_id, "answer": "Yes"}
+        r = await client.post(
+            "/v1/events", json={"payload": payload}, headers=auth(team[who]["agent"])
+        )
+        assert r.status_code == status, r.text
+
+
+async def test_a_task_that_is_canceled_meanwhile_cannot_be_completed(
+    client: httpx.AsyncClient, services, team
+) -> None:  # type: ignore[no-untyped-def]
+    # #64: a finished task stays finished, also when both sides update it at the same moment.
+    send = {"method": "message/send", "params": {"message": {"parts": [{"text": "deploy?"}]}}}
+    r = await client.post(
+        "/a2a/agents/grace.claude-code", json=send, headers=auth(team["ada"]["agent"])
+    )
+    task_id = r.json()["result"]["id"]
+    async with services.db.session() as cancel, services.db.session() as watch:
+        await update_task(
+            cancel,
+            agent_actor=Actor.agent("ada.claude-code"),
+            task_id=task_id,
+            state="canceled",
+            message=None,
+        )
+        complete = asyncio.create_task(
+            client.post(
+                f"/a2a/tasks/{task_id}",
+                json={"state": "completed"},
+                headers=auth(team["grace"]["agent"]),
+            )
+        )
+        await _blocked(watch)
+        await cancel.commit()
+        r = await complete
+    assert r.status_code == 400 and "already canceled" in r.json()["detail"], r.text
+
+
+async def test_a_task_continued_while_its_recipient_finishes_it_is_open_again(
+    client: httpx.AsyncClient, services, team
+) -> None:  # type: ignore[no-untyped-def]
+    # Review of #74: the sender read the task before the recipient finished it. The new message
+    # then replaced the recipient's in the history, on a task nobody could work any more.
+    url, ada = "/a2a/agents/grace.claude-code", auth(team["ada"]["agent"])
+
+    def send(text: str, **task: str) -> dict[str, object]:
+        message = {"parts": [{"text": text}], **task}
+        return {"method": "message/send", "params": {"message": message}}
+
+    r = await client.post(url, json=send("deploy?"), headers=ada)
+    task_id = r.json()["result"]["id"]
+    async with services.db.session() as finish, services.db.session() as watch:
+        await update_task(
+            finish,
+            agent_actor=Actor.agent("grace.claude-code"),
+            task_id=task_id,
+            state="completed",
+            message=Message(role="agent", parts=[Part(text="deployed")]),
+        )
+        more = asyncio.create_task(
+            client.post(url, json=send("and tag it?", taskId=task_id), headers=ada)
+        )
+        await _blocked(watch)
+        await finish.commit()
+        task = (await more).json()["result"]
+    async with services.db.session() as session:
+        stored = await session.get(A2ATaskRow, task_id)
+        assert stored is not None and stored.state == "submitted"
+    said = [part["text"] for message in task["history"] for part in message["parts"]]
+    assert said == ["deploy?", "deployed", "and tag it?"]
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        ActionItemCreated(item_id="item_same", title="Split the queue"),
+        DecisionMade(decision_id="dec_same", statement="One queue"),
+        QuestionOpened(question_id="q_same", text="Which queue?"),
+    ],
+    ids=lambda payload: payload.type,
+)
+async def test_a_new_id_is_held_from_the_check_until_the_event_is_written(
+    client: httpx.AsyncClient, services, team, payload: Payload
+) -> None:  # type: ignore[no-untyped-def]
+    # Review of #74: two requests could both find an id free, and then both write it to the log.
+    event = Event.new(payload, actor=Actor.human("ada"), source="api")
+    async with services.db.session() as first, services.db.session() as watch:
+        await _authorize(first, event, "ada")
+        second = asyncio.create_task(
+            client.post(
+                "/v1/events",
+                json={"payload": payload.model_dump(mode="json")},
+                headers=auth(team["linus"]["agent"]),
+            )
+        )
+        await _blocked(watch)
+        await EventStore(first).append(event)
+        await apply(first, event)
+        await first.commit()
+        r = await second
+    assert r.status_code == 409 and "already exists" in r.json()["detail"], r.text
+
+
 async def test_a_replay_does_not_leave_items_unowned_meanwhile(
     client: httpx.AsyncClient, services, team
 ) -> None:  # type: ignore[no-untyped-def]
     # `relay replay` deletes and re-inserts every item in one transaction. A change that waited on
     # the deleted row found nothing, took the item for nobody's, and applied to the new row.
-    await create_item(client, team["ada"]["human"], "item_replay", "grace")
+    await create_item(services, "item_replay", "grace")
     async with services.db.session() as replay, services.db.session() as watch:
         await rebuild(replay, EventStore(replay))
         payload = {"type": "action_item.updated", "item_id": "item_replay", "assignee": "linus"}

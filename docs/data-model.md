@@ -41,7 +41,7 @@ Every fact in Relay is an append-only `Event` (`src/relayagents/core/events.py`)
 | `user.updated` | `user_id, changes` | `PATCH /v1/me` (identity bindings, posting mode) |
 | `agent.registered` | `agent_id, user_id, harness, push_url` | AgentCard registration |
 
-Callers may publish only `report.posted`, `question.*`, `action_item.*`, and `decision.made` through `POST /v1/events`; every other type is produced by Relay itself (ingest, extraction, broker, approvals, standups, digests, tokens). `source` is set by the server.
+Callers may publish only `report.posted`, `question.*`, `action_item.*`, and `decision.made` through `POST /v1/events`; every other type is produced by Relay itself (ingest, extraction, broker, approvals, standups, digests, tokens). `source` is set by the server. What a caller may put in each of these, and which `thread_id` they may name, is in [permissions.md](permissions.md).
 
 Adding a type: add the payload class and include it in `AnyPayload`, add a sample to `tests/test_events.py`, add a row here, and (if projections care) a branch in `core/projections.py`.
 
@@ -68,6 +68,6 @@ Migrations live in `src/relayagents/core/migrations` (Alembic, async). `relay mi
 
 `recall` runs up to three legs and merges by score, deduplicated by event id: lexical search over `text_index` (in relay-api), pgvector cosine search over event embeddings (through the `semantic_recall` job in relay-workers, which hold the team model key), and, only when the opt-in graph is enabled, graph search. Each hit carries `event_ids`, the event type and actor, its `thread_id`, and `related_ids` (item, decision, question ids, `supersedes`, parent events, source segments), so the asking agent can follow links instead of querying a graph (ADR-0005). Embeddings are written when events are indexed, swept by the `embed_backlog` cron, and rebuilt by `relay replay --rebuild-graph`.
 
-A meeting's decision belongs to the team, not to whoever spoke the line: the extractor leaves `decided_by` empty and the event's `thread_id` names the meeting, which the `decisions` tool reports as `Team decision in meeting "<title>"`. `decided_by` is only for deciders a caller names when publishing a decision (ADR-0013). Speaker labels come from diarization, which runs only when `RELAY_HF_TOKEN` is set; without it every segment's speaker is `SPEAKER_UNKNOWN`, and an action item gets an owner only when one is named.
+A meeting's decision belongs to the team, not to whoever spoke the line: the extractor leaves `decided_by` empty and the event's `thread_id` names the meeting, which the `decisions` tool reports as `Team decision in meeting "<title>"`. `decided_by` is only for a caller who publishes their own decision, and may name nobody else; `decisions` reports a published decision as `Decided by <user>` or, when it names nobody, `Published by <actor>` (ADR-0013). Speaker labels come from diarization, which runs only when `RELAY_HF_TOKEN` is set; without it every segment's speaker is `SPEAKER_UNKNOWN`, and an action item gets an owner only when one is named.
 
 Topic names and `supersedes` links come from the extractor: it is given the known topics and the still-current recent decisions (`ExtractionContext`), reuses a topic when it is the same thing, and names the decision a new one replaces.

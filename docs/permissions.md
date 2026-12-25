@@ -32,9 +32,40 @@ Rules that keep an agent from escalating to its human:
   `POST /v1/events`), which includes handing it to someone else. Anyone can report progress on
   it, and anyone can change an unassigned item. An item whose assignee is blank or is not a user
   here (a misspelled name from a meeting) counts as unassigned.
+- `POST /v1/events` is no way around the tools. It accepts only the types in
+  [data-model.md](data-model.md), and checks each event before appending it, because the log
+  cannot take one back:
+  - A report on an item, or a change to one, must name an item that exists (404). A report about no
+    item is fine.
+  - A new item is for the caller or for nobody yet (403), under an id not in use (409). Only
+    extraction assigns new work to a teammate. For the same reason, an item that a caller
+    published can later be set only to whoever is making the change (403). An item from a meeting
+    can be handed to anyone by whoever may change it, but keeps the title the meeting gave it
+    (403), so nobody is handed work the meeting did not produce.
+  - Nothing published may look as if a meeting produced it, or cite a source it does not have.
+    Only extraction sets an item's `meeting_id`, and only Relay sets `segment_ids` and
+    `tool_call_ids` in `provenance` (403). `parent_event_ids` must name events that exist (404).
+  - A new id starts as Relay's own do: `item_`, `dec_` for a decision, `q_` for a question. Letters,
+    digits, `-` and `_` follow, up to 40 characters in all (422). Otherwise it could pass for
+    something else: item ids are thread ids too, `recall` lists a decision's or question's id next
+    to its sources, and the CLI prints ids as they are.
+  - A decision may not set `supersedes` or name anyone but the caller in `decided_by` (403), or
+    reuse the id of another decision (409). What replaces what is the extractor's call
+    ([ADR-0005](adr/0005-team-memory-without-a-graph.md)).
+  - A question asked of someone may be answered only by them, by whoever asked it, and by whoever
+    takes part in the conversation, or attended the meeting, it was asked in (403). Anyone may
+    answer one addressed to nobody: the digest puts those to the whole team. The question must
+    exist (404), and a new one needs an id not in use (409).
+  - `thread_id` may be left out. Otherwise it must be a conversation the caller takes part in, or a
+    meeting whose participants include them (403). Reports and changes to an item may also be
+    filed under any existing item.
 - `ask` and a new A2A `message/send` can name an existing thread only when the caller takes part in
   that conversation: they or their agents spoke in it, it was addressed to them, or it is about an
   item assigned to them.
+- An A2A task is worked by the agent it was sent to: only that agent moves it on
+  (`POST /a2a/tasks/{id}`) or attaches a message or artifacts. The agent that sent it may only
+  cancel it. Neither can move a finished task (`completed`, `failed`, `canceled`, `rejected`); its
+  sender reopens it by continuing the conversation with `message/send`.
 
 ## Default policy by action type
 

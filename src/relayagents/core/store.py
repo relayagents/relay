@@ -149,6 +149,19 @@ class EventStore:
         row = await self.session.scalar(select(EventRow).where(EventRow.id == event_id))
         return row_to_event(row) if row else None
 
+    async def question(self, question_id: str) -> Event | None:
+        """The ``question.opened`` with this id: the first, as an older log may hold copies."""
+        row = await self.session.scalar(
+            select(EventRow)
+            .where(
+                EventRow.type == "question.opened",
+                EventRow.payload["question_id"].as_string() == question_id,
+            )
+            .order_by(EventRow.seq)
+            .limit(1)
+        )
+        return row_to_event(row) if row else None
+
     async def query(
         self,
         *,

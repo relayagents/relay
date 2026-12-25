@@ -245,21 +245,11 @@ async def test_rebuild_clears_and_reindexes_and_fails_loudly(services) -> None: 
         await rebuild_graph({"services": services})
 
 
-async def test_recall_hits_carry_structural_links(client: httpx.AsyncClient, team) -> None:  # type: ignore[no-untyped-def]
+async def test_recall_hits_carry_structural_links(
+    client: httpx.AsyncClient, services, team
+) -> None:  # type: ignore[no-untyped-def]
     tok = team["ada"]["human"]
-    await client.post(
-        "/v1/events",
-        json={
-            "payload": {
-                "type": "action_item.created",
-                "item_id": "item_z",
-                "title": "Ship the reranker cache",
-                "assignee": "grace",
-            },
-            "thread_id": "mtg_9",
-        },
-        headers=auth(tok),
-    )
+    await create_item(services, "item_z", "grace", "Ship the reranker cache", thread_id="mtg_9")
     await client.post(
         f"{TOOLS_PREFIX}/report",
         json={
@@ -295,7 +285,7 @@ async def test_recall_hits_include_cited_and_tool_links(
 ) -> None:  # type: ignore[no-untyped-def]
     from relayagents.workers.digest import post_digest
 
-    await create_item(client, team["ada"]["human"], "item_r", "grace", "Ship the reranker")
+    await create_item(services, "item_r", "grace", "Ship the reranker")
     await client.post(
         f"{TOOLS_PREFIX}/report",
         json={"text": "shipped the reranker", "item_id": "item_r", "close_item": True},

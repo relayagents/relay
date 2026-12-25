@@ -37,6 +37,7 @@ from relayagents.core.projections import item_owner
 from relayagents.core.store import EventStore
 
 MAX_THREAD_EVENTS = 100_000
+FINISHED = ("completed", "failed", "canceled", "rejected")
 
 
 class BrokerError(Exception):
@@ -56,6 +57,8 @@ async def thread_participants(session: AsyncSession, thread_id: str) -> set[str]
     anyone make themselves, or anyone they name, a participant; one from extraction (source
     ``meeting``) would turn a meeting into a conversation.
     """
+    if not thread_id:
+        return set()  # the query below takes "" for "any thread"
     found = await EventStore(session).query(
         thread_id=thread_id,
         types=["agent.message", "question.opened"],
@@ -188,7 +191,8 @@ async def send_message(
     message.task_id = task_id
     message.context_id = context_id
     message.role = "user"  # whoever sends *to* an agent is the "user" side of that task
-    row = await session.get(A2ATaskRow, task_id)
+    # Locked, so the recipient cannot finish the task between this read and the change.
+    row = await session.get(A2ATaskRow, task_id, with_for_update=True)
     if row is not None:
         # Continuing an existing task: only its original sender (or that sender's human/agents)
         # may append, and only through the agent it was addressed to.
@@ -217,7 +221,7 @@ async def send_message(
         session.add(row)
     row.history = [*row.history, message.model_dump(mode="json", by_alias=True)]
     row.updated_at = now
-    if row.state in ("completed", "failed", "canceled", "rejected"):
+    if row.state in FINISHED:
         row.state = "submitted"
     event = Event.new(
         AgentMessage(
@@ -275,11 +279,24 @@ async def update_task(
     message: Message | None,
     artifacts: list[Artifact] | None = None,
 ) -> Task:
-    row = await session.get(A2ATaskRow, task_id)
+    """Move a task on. The work is its recipient's; whoever sent it may only cancel it.
+
+    A finished task stays finished, until its sender continues it with ``send_message``.
+    """
+    # Locked, so the other side cannot finish the task between these checks and the change.
+    row = await session.get(A2ATaskRow, task_id, with_for_update=True)
     if row is None:
         raise BrokerError(f"unknown task {task_id!r}")
-    if row.to_agent != agent_actor.id and row.from_agent != agent_actor.id:
-        raise BrokerError("task does not belong to this agent")
+    if row.to_agent != agent_actor.id:
+        if row.from_agent != agent_actor.id:
+            raise BrokerError("task does not belong to this agent")
+        if state != "canceled" or message is not None or artifacts:
+            raise BrokerError(
+                "you sent this task, so you can only cancel it, without a message or artifacts; "
+                "use message/send to add to it"
+            )
+    if row.state in FINISHED:
+        raise BrokerError(f"task {task_id!r} is already {row.state}")
     if state == "auth_required":
         # A2A defines it, but Relay asks for credentials through approvals, and agent.message
         # has no such state: the event would fail to validate.
@@ -333,7 +350,7 @@ async def wait_for_terminal(
             task = await get_task(session, task_id)
         if task is None:
             return None
-        if task.status.state in ("completed", "failed", "canceled", "rejected", "input_required"):
+        if task.status.state in (*FINISHED, "input_required"):
             return task
         if loop.time() >= deadline:
             return task

@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+from typing import Any
+
 import httpx
+import pytest
 import structlog.testing
 
 from relayagents.api.routes.users import AddUserIn, create_user_with_tokens
@@ -187,6 +190,94 @@ async def test_auth_required_is_refused_cleanly(client: httpx.AsyncClient, team)
         headers=auth(team["grace"]["agent"]),
     )
     assert r.status_code == 400 and "request_approval" in r.json()["detail"], r.text
+
+
+async def _task(client: httpx.AsyncClient, team, sender: str = "ada", to: str = "grace") -> str:  # type: ignore[no-untyped-def]
+    """A task from one agent to another, by message/send."""
+    send = {"method": "message/send", "params": {"message": {"parts": [{"text": "deploy?"}]}}}
+    r = await client.post(
+        f"/a2a/agents/{to}.claude-code", json=send, headers=auth(team[sender]["agent"])
+    )
+    return r.json()["result"]["id"]
+
+
+async def _update(client: httpx.AsyncClient, tok: str, task_id: str, **body: Any) -> httpx.Response:
+    return await client.post(f"/a2a/tasks/{task_id}", json=body, headers=auth(tok))
+
+
+SAID = {"message": {"role": "agent", "parts": [{"text": "All done!"}]}}
+MADE = {"artifacts": [{"name": "report", "parts": [{"text": "All done!"}]}]}
+
+
+async def test_the_sender_can_only_cancel_a_task(client: httpx.AsyncClient, services, team) -> None:  # type: ignore[no-untyped-def]
+    # #64: the agent that sent a task could also complete or fail it, and put words in the
+    # recipient's mouth: the update is an "agent" message, and is DMed as the outcome.
+    task_id = await _task(client, team)
+
+    async def seen() -> tuple[dict, int, int]:
+        me = auth(team["ada"]["agent"])
+        task = (await client.get(f"/a2a/tasks/{task_id}", headers=me)).json()
+        events = (await client.get("/v1/events", params={"limit": 1000}, headers=me)).json()
+        return task, len(events), len(services.chat.dms)
+
+    before = await seen()
+    for body in (
+        *({"state": s} for s in ("submitted", "working", "input_required", "completed", "failed")),
+        {"state": "rejected"},
+        {"state": "completed", **SAID},
+        {"state": "canceled", **SAID},
+        {"state": "canceled", **MADE},
+    ):
+        r = await _update(client, team["ada"]["agent"], task_id, **body)
+        assert r.status_code == 400 and "only cancel" in r.json()["detail"], (body, r.text)
+    # an agent on neither side cannot even cancel it
+    r = await _update(client, team["linus"]["agent"], task_id, state="canceled")
+    assert r.status_code == 400 and "does not belong" in r.json()["detail"], r.text
+    assert await seen() == before
+    r = await _update(client, team["ada"]["agent"], task_id, state="canceled")
+    assert r.status_code == 200 and r.json()["status"]["state"] == "canceled", r.text
+
+
+async def test_the_recipient_works_the_task(client: httpx.AsyncClient, team) -> None:  # type: ignore[no-untyped-def]
+    task_id = await _task(client, team)
+    for body in (
+        {"state": "working"},
+        {"state": "input_required", **SAID},
+        {"state": "working", **MADE},
+        {"state": "completed", **SAID, **MADE},
+    ):
+        r = await _update(client, team["grace"]["agent"], task_id, **body)
+        assert r.status_code == 200 and r.json()["status"]["state"] == body["state"], r.text
+    assert len(r.json()["artifacts"]) == 2 and len(r.json()["history"]) == 3
+    # it may also turn a task down, or drop it
+    for state in ("rejected", "canceled", "failed"):
+        r = await _update(client, team["grace"]["agent"], await _task(client, team), state=state)
+        assert r.status_code == 200, r.text
+    # an agent that sends itself a task is its recipient
+    own = await _task(client, team, "ada", "ada")
+    r = await _update(client, team["ada"]["agent"], own, state="completed", **SAID)
+    assert r.status_code == 200, r.text
+
+
+@pytest.mark.parametrize("final", ["completed", "failed", "rejected", "canceled"])
+async def test_a_finished_task_stays_finished(client: httpx.AsyncClient, team, final: str) -> None:  # type: ignore[no-untyped-def]
+    # #64: a task that was over could be moved again by either side.
+    ada, grace = team["ada"]["agent"], team["grace"]["agent"]
+    task_id = await _task(client, team)
+    who = ada if final == "canceled" else grace
+    assert (await _update(client, who, task_id, state=final)).status_code == 200
+    for tok, state in ((grace, "working"), (grace, "completed"), (ada, "canceled")):
+        r = await _update(client, tok, task_id, state=state)
+        assert r.status_code == 400 and f"already {final}" in r.json()["detail"], r.text
+    # the sender reopens it by saying something more, as before
+    more = {"message": {"taskId": task_id, "parts": [{"text": "one more thing"}]}}
+    r = await client.post(
+        "/a2a/agents/grace.claude-code",
+        json={"method": "message/send", "params": more},
+        headers=auth(ada),
+    )
+    assert r.json()["result"]["status"]["state"] == "submitted", r.text
+    assert (await _update(client, grace, task_id, state="working")).status_code == 200
 
 
 def test_ask_render_says_when_nobody_was_told() -> None:

@@ -17,7 +17,9 @@ from relayagents.api.routes.users import AddUserIn, create_user_with_tokens
 from relayagents.connectors.slack.chat import RecordingChatApp
 from relayagents.core.config import Settings
 from relayagents.core.db import Database
-from relayagents.core.events import Actor
+from relayagents.core.events import ActionItemCreated, Actor, Event
+from relayagents.core.projections import apply as project
+from relayagents.core.store import EventStore
 from relayagents.tools.context import Services
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
@@ -105,21 +107,22 @@ def auth(token: str) -> dict[str, str]:
 
 
 async def create_item(
-    client: httpx.AsyncClient, human_token: str, item_id: str, assignee: str, title: str = "a task"
+    services: Services,
+    item_id: str,
+    assignee: str | None,
+    title: str = "a task",
+    *,
+    thread_id: str | None = None,
 ) -> None:
-    """Publish action_item.created, so a report can cite and close the item (reports on unknown
-    items are rejected)."""
-    r = await client.post(
-        "/v1/events",
-        json={
-            "payload": {
-                "type": "action_item.created",
-                "item_id": item_id,
-                "title": title,
-                "assignee": assignee,
-            },
-            "source": "api",
-        },
-        headers=auth(human_token),
+    """Write action_item.created as extraction does. Callers cannot: ``POST /v1/events`` only takes
+    items for oneself or for nobody."""
+    event = Event.new(
+        ActionItemCreated(item_id=item_id, title=title, assignee=assignee),
+        actor=Actor.system("relay.extractor"),
+        source="meeting",
+        thread_id=thread_id,
     )
-    assert r.status_code < 300, r.text
+    async with services.db.session() as session:
+        await EventStore(session).append(event)
+        await project(session, event)
+        await session.commit()
