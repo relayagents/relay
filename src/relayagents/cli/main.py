@@ -16,6 +16,7 @@ from relayagents import __version__
 from relayagents.cli import agent_setup
 from relayagents.cli.client import CONFIG_DIR, Credentials, NotLoggedInError, RelayClient
 from relayagents.tools.cli import register_tool_commands
+from relayagents.tools.spec import rows
 
 app = typer.Typer(
     help="Relay: your team's shared memory and agent switchboard.",
@@ -494,12 +495,16 @@ def approvals_list(
         str, typer.Option(help="pending | approved | denied | expired | all")
     ] = "pending",
 ) -> None:
-    rows = _client().get("/v1/approvals", status=status)
-    if not rows:
+    found = _client().get("/v1/approvals", status=status)
+    if not found:
         typer.echo(f"no {status} approvals")
         return
-    for r in rows:
-        typer.echo(f"{r['id']}  [{r['status']:<8}] {r['requester']:<20} {r['action'][:80]}")
+    for r in found:
+        # The whole action, each of its lines on its own: nothing is approved unseen. Only \n ends a
+        # line in a shell, so splitlines() would show line breaks that are not there.
+        first, *rest = r["action"].split("\n")
+        head = f"{r['id']}  [{r['status']:<8}] {r['requester']:<20} {first}"
+        typer.echo(rows([head, *(f"    | {line}" for line in rest)]))
 
 
 @approvals_app.command("approve")
