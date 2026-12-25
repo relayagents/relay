@@ -543,9 +543,9 @@ def replay(
     Runs where the team key and graph volume live: `docker compose exec relay-workers relay replay`.
     """
     from relayagents.api.app import build_services
-    from relayagents.connectors.memory.embeddings import disable_on_column_mismatch
     from relayagents.core import projections
     from relayagents.core.config import get_settings
+    from relayagents.core.embedding_column import embedding_dim_mismatch
     from relayagents.core.store import EventStore
     from relayagents.workers.jobs import rebuild_graph as rebuild_graph_job
 
@@ -554,18 +554,22 @@ def replay(
 
     async def run() -> None:
         services = build_services(get_settings(), role="worker")
-        mismatch = await disable_on_column_mismatch(services)
         if rebuild_projections:
             async with services.db.session() as session:
                 n = await projections.rebuild(session, EventStore(session))
                 await session.commit()
             typer.echo(f"projections rebuilt from {n} events")
-        if rebuild_graph and mismatch:
-            # An explicit rebuild must not quietly skip embeddings; the reason names the fix.
-            await services.db.dispose()
-            typer.echo(f"cannot rebuild embeddings: {mismatch}", err=True)
-            raise typer.Exit(1)
         if rebuild_graph:
+            if services.embedder is not None:
+                # An explicit rebuild must not quietly skip embeddings; the reason names the fix.
+                # It clears the vectors first, so a check that cannot run stops it here too.
+                mismatch = await embedding_dim_mismatch(
+                    services.db, services.settings.embedding_dim
+                )
+                if mismatch:
+                    await services.db.dispose()
+                    typer.echo(f"cannot rebuild embeddings: {mismatch}", err=True)
+                    raise typer.Exit(1)
             n = await rebuild_graph_job({"services": services})
             typer.echo(
                 f"graph and embeddings rebuilt from {n} events"

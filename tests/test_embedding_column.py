@@ -85,6 +85,55 @@ def test_migrate_accepts_a_percent_in_the_environment_url(
     assert list(tmp_path.rglob("relay.db"))
 
 
+def test_replay_keeps_the_vectors_when_the_width_cannot_be_checked(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    # A rebuild clears the stored vectors first. If the check failed and the database then came
+    # back, a wrong width was discovered only on the first write, with every vector already gone.
+    url = f"sqlite+aiosqlite:///{tmp_path}/relay.db"
+
+    async def seed() -> None:
+        db = Database(url)
+        await db.create_all()
+        async with db.session() as session:
+            event = Event.new(
+                DecisionMade(decision_id="d1", statement="cache embeddings"),
+                actor=Actor.human("ada"),
+                source="meeting",
+            )
+            await EventStore(session).append(event, embedding=[1.0, 0.0])
+            await session.commit()
+        await db.dispose()
+
+    async def vectors() -> int:
+        db = Database(url)
+        async with db.session() as session:
+            n = await session.scalar(
+                text("SELECT count(*) FROM events WHERE embedding = '[1.0, 0.0]'")
+            )
+        await db.dispose()
+        return int(n or 0)
+
+    async def unreachable(*_a: object) -> None:
+        raise ConnectionError("database is starting up")
+
+    asyncio.run(seed())
+    assert asyncio.run(vectors()) == 1
+    monkeypatch.setenv("RELAY_DATABASE_URL", url)
+    monkeypatch.setattr(
+        "relayagents.connectors.memory.embeddings.make_embedder", lambda _s: StubEmbedder()
+    )
+    monkeypatch.setattr("relayagents.core.embedding_column.embedding_dim_mismatch", unreachable)
+    reset_settings_cache()
+    try:
+        result = CliRunner().invoke(cli.app, ["replay", "--rebuild-graph"])
+    finally:
+        reset_settings_cache()
+    assert result.exit_code == 1
+    assert isinstance(result.exception, ConnectionError), result.output
+    assert asyncio.run(vectors()) == 1
+
+
 @pytest.mark.parametrize("dim", [0, 2001])
 async def test_width_outside_the_hnsw_limit_is_refused(services: Services, dim: int) -> None:
     with pytest.raises(ValueError, match=r"1\.\.2000"):
