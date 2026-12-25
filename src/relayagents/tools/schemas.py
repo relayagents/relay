@@ -4,13 +4,20 @@ JSON Schema (MCP), CLI options, and OpenAPI from them."""
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Self
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+)
 
 from relayagents.core.events import Event
 from relayagents.core.protocols import MemoryHit
-from relayagents.core.store import check_since
+from relayagents.core.store import check_since, search_terms
 
 
 class ToolInput(BaseModel):
@@ -242,6 +249,8 @@ MAX_PATH_CHARS = 1024
 MAX_PATHS_TOTAL_CHARS = 200_000
 MAX_AUTHORS = 500
 MAX_AUTHOR_CHARS = 320  # the longest valid email address
+MAX_TOPICS = 5  # each one is a search of the event log
+MAX_TOPIC_CHARS = 80
 
 
 _GIT_ESCAPES = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}
@@ -281,31 +290,60 @@ def _git_unquote(name: str) -> str:
         raise ValueError("a quoted path is not valid UTF-8") from exc
 
 
+class _ReviewNeeds(BaseModel):
+    """The fields only ``kind="review"`` requires, checked apart so that leaving one out gives the
+    error of any other required field."""
+
+    repo: str
+    paths: list[str] = Field(min_length=1)
+
+
 class SuggestInput(ToolInput):
-    repo: str = Field(
-        pattern=r"^[\w.-]+/[\w.-]+$", max_length=200, description="Repository as owner/name."
+    repo: str | None = Field(
+        default=None,
+        pattern=r"^[\w.-]+/[\w.-]+$",
+        max_length=200,
+        description="Repository as owner/name. Required for a review.",
     )
     paths: list[str] = Field(
-        min_length=1,
+        default_factory=list,
         max_length=MAX_PATHS,
         description=(
-            f"Changed paths, relative to the repository root, at most {MAX_PATHS} and"
+            "Changed paths (required for a review), or the files a question is about,"
+            f" relative to the repository root, at most {MAX_PATHS} and"
             f" {MAX_PATHS_TOTAL_CHARS} characters in total. Output of"
             " `git diff --name-only` given as one string, a path per line, is split, and names"
             " git printed in quotes are read as git wrote them."
         ),
     )
-    kind: Literal["review"] = Field(
-        default="review", description="What to suggest. 'review' ranks possible reviewers."
+    kind: Literal["review", "contact"] = Field(
+        default="review",
+        description=(
+            "What to suggest. 'review' ranks possible reviewers of a change. 'contact' ranks who"
+            " knows about something, and needs at least one topic or path."
+        ),
     )
-    pr: int | None = Field(default=None, ge=1, description="Pull request number, once it is open.")
+    topics: list[str] = Field(
+        default_factory=list,
+        max_length=MAX_TOPICS,
+        description=(
+            f"For a contact: up to {MAX_TOPICS} short topics to look up in team memory, such as"
+            " 'ingest queue'. Every word of a topic must match, so send other wordings as"
+            " separate topics."
+        ),
+    )
+    pr: int | None = Field(
+        default=None, ge=1, description="For a review: pull request number, once it is open."
+    )
     pr_author: str | None = Field(
         default=None,
         max_length=100,
-        description="GitHub login of the pull request's author, who is never suggested.",
+        description="For a review: GitHub login of the pull request's author, who is never suggested.",
     )
     summary: str | None = Field(
-        default=None, max_length=300, description="One line on what the change does."
+        default=None,
+        max_length=300,
+        description="One line on what the change does, or what your human needs to know.",
     )
     codeowners: str | None = Field(
         default=None,
@@ -315,13 +353,42 @@ class SuggestInput(ToolInput):
     policy: str | None = Field(
         default=None,
         max_length=20_000,
-        description="Text of .relay/policy.toml, if the repository has one.",
+        description="For a review: text of .relay/policy.toml, if the repository has one.",
     )
     authors: dict[str, int] = Field(
         default_factory=dict,
-        description="Recent authors of the changed paths: git author email -> number of commits.",
+        description="Recent authors of the paths: git author email -> number of commits.",
     )
     limit: int = Field(default=3, ge=1, le=10, description="How many candidates to return.")
+
+    @model_validator(mode="after")
+    def _fields_fit_the_kind(self) -> Self:
+        if self.kind == "review":
+            _ReviewNeeds.model_validate(self.model_dump(exclude_unset=True, exclude_none=True))
+        elif not self.topics and not self.paths:
+            raise ValueError("kind=contact needs at least one topic or path")
+        for name in ("topics",) if self.kind == "review" else ("pr", "pr_author", "policy"):
+            if getattr(self, name):
+                raise ValueError(f"{name} does not apply to kind={self.kind}")
+        for name in ("codeowners", "authors"):
+            if getattr(self, name) and not self.paths:
+                raise ValueError(f"{name} needs paths: it says who knows those files")
+        return self
+
+    @field_validator("topics")
+    @classmethod
+    def _check_topics(cls, topics: list[str]) -> list[str]:
+        seen: dict[str, str] = {}
+        for entry in topics:
+            topic = " ".join(entry.split())
+            if len(topic) > MAX_TOPIC_CHARS:
+                raise ValueError(f"each topic must be at most {MAX_TOPIC_CHARS} characters")
+            if not search_terms(topic):
+                raise ValueError(
+                    f"topic {topic!r} has no word of three or more letters or digits to search for"
+                )
+            seen.setdefault(topic.lower(), topic)  # a topic given twice is one topic
+        return list(seen.values())
 
     @field_validator("paths")
     @classmethod
@@ -379,11 +446,11 @@ class SuggestOutput(ToolOutput):
     event_id: str | None = Field(
         description="The recorded suggestion. None when the repository's policy turns suggestions off."
     )
-    needs_review: NeedsReview
+    needs_review: NeedsReview | None = Field(description="None for a contact.")
     candidates: list[ReviewerCandidate]
     unmapped: list[str] = Field(
         description="Owners and authors that match no Relay user (or more than one)."
     )
-    request_via: Literal["github", "chat"] = Field(
-        description="Where this repository wants review requests to go."
+    request_via: Literal["github", "chat"] | None = Field(
+        description="Where this repository wants review requests to go. None for a contact."
     )

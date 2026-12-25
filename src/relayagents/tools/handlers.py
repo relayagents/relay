@@ -39,14 +39,16 @@ from relayagents.core.projections import decision_meetings, list_decisions, list
 from relayagents.core.protocols import MemoryHit
 from relayagents.core.redact import redact
 from relayagents.core.repo_policy import parse_policy
-from relayagents.core.store import EventStore, parse_since
+from relayagents.core.store import EventStore, parse_since, short_line
 from relayagents.core.suggestions import (
     MATCH_BUDGET,
     MATCH_CPU_SECONDS,
     files_owned,
     match_paths,
     resolve_identities,
+    score_contacts,
     score_reviewers,
+    topic_evidence,
 )
 from relayagents.tools.context import ToolContext
 from relayagents.tools.schemas import (
@@ -340,10 +342,6 @@ async def decisions(ctx: ToolContext, inp: DecisionsInput) -> DecisionsOutput:
     return DecisionsOutput(decisions=[_decision(r, meetings.get(r.source_event_id)) for r in rows])
 
 
-def _short_line(text: str, limit: int) -> str:
-    return " ".join(text.split()).replace('"', "'")[:limit]
-
-
 def _decision(row: DecisionRow, meeting: tuple[str, str | None] | None) -> Decision:
     """A meeting's decision is credited to the team and names the meeting (ADR-0013). Older
     events may carry ``decided_by`` guessed from diarization; it is not shown for those."""
@@ -352,10 +350,10 @@ def _decision(row: DecisionRow, meeting: tuple[str, str | None] | None) -> Decis
     # as more than a name where an agent reads the attribution.
     if meeting:
         meeting_id, title = meeting
-        name = _short_line(title or "", 120) or _short_line(meeting_id, 120)
+        name = short_line(title or "", 120) or short_line(meeting_id, 120)
         attribution = f'Team decision in meeting "{name}"'
     elif decided_by:
-        attribution = "Decided by " + ", ".join(_short_line(n, 60) for n in decided_by[:10])
+        attribution = "Decided by " + ", ".join(short_line(n, 60) for n in decided_by[:10])
     else:
         attribution = "Team decision"
     return Decision(
@@ -458,7 +456,8 @@ async def post(ctx: ToolContext, inp: PostInput) -> PostOutput:
 
 
 async def suggest(ctx: ToolContext, inp: SuggestInput) -> SuggestOutput:
-    """Rank who should review a change. Deterministic, no model, and nothing is sent to anyone."""
+    """Rank who should review a change, or who knows about something. Deterministic, no model, and
+    nothing is sent to anyone."""
     try:
         policy = parse_policy(inp.policy)
     except ValueError as exc:
@@ -501,8 +500,13 @@ async def suggest(ctx: ToolContext, inp: SuggestInput) -> SuggestOutput:
     unmapped: list[str] = []
     logins: dict[str, str] = {}
     async with ctx.db.session() as session:
-        if owners:  # empty when the ignore list covers every path
+        if inp.kind == "contact":
+            needs = None
+        elif owners:  # empty when the ignore list covers every path
             needs = NeedsReview(value=True, reason="changed files outside the ignore list")
+        else:
+            needs = NeedsReview(value=False, reason="every changed file is on the ignore list")
+        if needs is None or needs.value:
             identities = {o for found in set(owners.values()) for o in found} | set(inp.authors)
             mapped, unmapped = await resolve_identities(session, identities)
             author, _ = await resolve_identities(session, [inp.pr_author or ""])
@@ -516,10 +520,24 @@ async def suggest(ctx: ToolContext, inp: SuggestInput) -> SuggestOutput:
                 commits_by_user=commits,
                 total_commits=sum(inp.authors.values()),
                 exclude={ctx.user_id, *author.values()},
-            )[: inp.limit]
+                files_are="changed files" if inp.kind == "review" else "files",
+            )
+            if inp.topics:
+                ranked = score_contacts(
+                    ranked,
+                    await topic_evidence(session, inp.topics),
+                    topics=len(inp.topics),
+                    requester=ctx.user_id,
+                    now=datetime.now(UTC),
+                )
             candidates = [
-                SuggestionCandidate(user=s.user, score=round(s.score, 3), reasons=list(s.reasons))
-                for s in ranked
+                SuggestionCandidate(
+                    user=s.user,
+                    score=round(s.score, 3),
+                    reasons=list(s.reasons),
+                    event_ids=list(s.event_ids),
+                )
+                for s in ranked[: inp.limit]
             ]
             if candidates:
                 rows = await session.execute(
@@ -534,8 +552,6 @@ async def suggest(ctx: ToolContext, inp: SuggestInput) -> SuggestOutput:
                 # A login that two members claim may be the other one's.
                 known, _ = await resolve_identities(session, logins.values())
                 logins = {user: login for user, login in logins.items() if known.get(login) == user}
-        else:
-            needs = NeedsReview(value=False, reason="every changed file is on the ignore list")
 
         ev = Event.new(
             SuggestionMade(
@@ -544,9 +560,10 @@ async def suggest(ctx: ToolContext, inp: SuggestInput) -> SuggestOutput:
                 pr=inp.pr,
                 pr_author=inp.pr_author,
                 paths=list(inp.paths),
+                topics=redact(inp.topics),
                 summary=redact(inp.summary) if inp.summary else None,
-                needs_review=needs.value,
-                needs_review_reason=needs.reason,
+                needs_review=needs.value if needs else None,
+                needs_review_reason=needs.reason if needs else None,
                 candidates=candidates,
                 unmapped=unmapped,
                 authors=dict(inp.authors) if owners else {},
@@ -566,7 +583,7 @@ async def suggest(ctx: ToolContext, inp: SuggestInput) -> SuggestOutput:
             for c in candidates
         ],
         unmapped=unmapped,
-        request_via=review.request_via,
+        request_via=review.request_via if inp.kind == "review" else None,
     )
 
 

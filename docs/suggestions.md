@@ -1,13 +1,16 @@
 # Suggestions
 
-A coding agent that opens a pull request knows the change well and the team not at all. `suggest`
-lets it ask Relay who should review. Relay answers with ranked teammates and the reasons for each;
-it sends nothing to anyone, and the person decides. Why it works this way:
-[ADR-0014](adr/0014-communication-suggestions.md).
+A coding agent knows the code in front of it well and the team not at all. `suggest` lets it ask
+Relay who to involve. Relay answers with ranked teammates and the reasons for each; it sends
+nothing to anyone, and the person decides. There are two kinds:
 
-Only `kind = "review"` exists today, and Relay does not learn from what people do with a
-suggestion yet. Overlapping pull requests, and the watcher they need, come next
-([roadmap](roadmap.md)).
+- `kind = "review"`, the default: who should review a pull request
+  ([ADR-0014](adr/0014-communication-suggestions.md)). Most of this page is about it.
+- `kind = "contact"`: who knows about something ([ADR-0015](adr/0015-who-to-ask.md)). See
+  [Who to ask](#who-to-ask).
+
+Relay does not learn from what people do with a suggestion yet. Overlapping pull requests, and the
+watcher they need, come next ([roadmap](roadmap.md)).
 
 ## The flow
 
@@ -83,9 +86,70 @@ Files on the ignore list are left out of the count. A person who appears more th
 login and by email, is one candidate: each file counts once, and their commits are added up. The
 two weights are constants in `src/relayagents/core/suggestions.py`.
 
+## Who to ask
+
+When a person is stuck, their agent first looks for the answer with `recall`. If it is not there,
+the agent calls `suggest` with `kind = "contact"`:
+
+```json
+{"kind": "contact", "summary": "why the ingest queue drops long recordings",
+ "topics": ["ingest queue", "long recordings"]}
+```
+
+or, from a terminal, `relay suggest --kind contact --topics "ingest queue" --topics "long recordings"`.
+
+- **`topics`** are up to five short topics of up to 80 characters each. An event matches a topic
+  when it contains every word of it; a word also matches inside a longer one, and only a topic's
+  first six words count. Words shorter than three letters are skipped, and a topic with no longer
+  word is refused.
+- **`paths`**, with `codeowners` and `authors` as for a review, when the question is about code.
+  `repo` is optional. At least one topic or one path is needed.
+- `pr` and `policy` belong to a review and are refused here, as `topics` is for a review.
+
+The reply has the same shape, with `needs_review` and `request_via` set to `null`:
+
+```json
+{
+  "event_id": "evt_01K...",
+  "needs_review": null,
+  "candidates": [
+    {"user": "grace", "github_login": "grace-gh", "score": 0.5,
+     "reasons": ["reported \"Moved ingest to its own queue\" (2026-11-03, evt_01J...)"]}
+  ],
+  "unmapped": [],
+  "request_via": null
+}
+```
+
+These events count as evidence, each for a person Relay knows:
+
+| Event that matches a topic | Who it points to |
+|---|---|
+| `decision.made` | whoever published it, if they named themselves in `decided_by`; nobody for a meeting's decision, which is the team's |
+| `action_item.created`, `.updated`, `.closed` | whoever the item is assigned to now, dated by the item's last change |
+| `report.posted` | the person who wrote it, also when their agent did |
+| `question.answered` | the person who answered, also when their agent did |
+| `question.opened` | everyone who answered it, also with their agent's final reply to `ask` |
+
+```
+topics = (topics with evidence from the last 90 days + ½ × topics with only older evidence)
+         / topics asked about
+score  = 1.0 × ownership + 1.0 × familiarity + 1.0 × topics
+```
+
+Only a person's newest evidence on a topic counts, so ten reports weigh as much as one. Equal
+scores go to whoever has the newest evidence. For each topic Relay reads up to 200 matching
+events, each author's newest first, so a busy teammate does not hide the others. Items that came
+out of meetings all have the same author, Relay itself, so on a very common topic the oldest of
+them can be left out. Reasons quote the first 100 characters of an event, or the title of the item
+it is about, on one line and with token-shaped text masked. An answer found by its question is
+quoted with the question, because it may say "no idea". An event is quoted whatever its
+`visibility`, as in `recall`: both values are open to the whole team.
+
 ## What Relay records
 
-Each answer is one `suggestion.made` event: what was asked, who was suggested, and why. It is the
+Each answer is one `suggestion.made` event: what was asked, who was suggested, and why. For a
+contact that includes the topics and, for each candidate, the ids of the events cited. It is the
 history a later version needs to learn from outcomes. It stays out of `recall`, because it is
 bookkeeping and not something the team decided or did.
 

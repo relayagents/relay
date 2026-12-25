@@ -15,6 +15,7 @@
 | [0011](0011-session-agents-and-pr-watcher.md) | Toward one hub with on-demand subagents: first, no per-user remote agent, routing to humans, and a pull-request watcher (supersedes 0004) |
 | [0013](0013-team-decisions-optional-diarization.md) | A meeting's decisions belong to the team; diarization is optional |
 | [0014](0014-communication-suggestions.md) | Relay suggests who should hear about a change; first, reviewers and overlapping pull requests |
+| [0015](0015-who-to-ask.md) | Relay suggests who to ask, from the repository and from team memory |
 
 Format: context, decision, alternatives, what would make us revisit.
 

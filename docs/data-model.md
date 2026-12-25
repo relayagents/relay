@@ -40,7 +40,7 @@ Every fact in Relay is an append-only `Event` (`src/relayagents/core/events.py`)
 | `token.revoked` | `token_id, user_id, reason` | `DELETE /v1/tokens/{id}` |
 | `user.updated` | `user_id, changes` | `PATCH /v1/me` (identity bindings, posting mode) |
 | `agent.registered` | `agent_id, user_id, harness, push_url` | AgentCard registration |
-| `suggestion.made` | `kind, repo, pr, pr_author, paths, summary, needs_review, needs_review_reason, candidates, unmapped, authors` | `suggest` |
+| `suggestion.made` | `kind (review/contact), repo?, pr?, pr_author?, paths, topics, summary, needs_review?, needs_review_reason?, candidates (user, score, reasons, event_ids), unmapped, authors` | `suggest` |
 
 Callers may publish only `report.posted`, `question.*`, `action_item.*`, and `decision.made` through `POST /v1/events`; every other type is produced by Relay itself (ingest, extraction, broker, approvals, standups, digests, tokens, suggestions). `source` is set by the server.
 

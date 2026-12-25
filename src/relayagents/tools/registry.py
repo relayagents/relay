@@ -56,18 +56,21 @@ def _render_decisions(out: schemas.DecisionsOutput) -> str:
 
 
 def _render_suggestion(out: schemas.SuggestOutput) -> str:
-    needs = out.needs_review
-    lines = [f"{'review needed' if needs.value else 'no review needed'}: {needs.reason}"]
+    needs = out.needs_review  # None for a contact
+    lines = []
+    if needs:
+        lines.append(f"{'review needed' if needs.value else 'no review needed'}: {needs.reason}")
     for c in out.candidates:
         login = f"GitHub: {c.github_login}" if c.github_login else "GitHub login unknown"
         lines.append(f"{c.score:.3f}  {c.user} ({login})  {'; '.join(c.reasons)}")
-    if needs.value and not out.candidates:
+    if not out.candidates and (needs is None or needs.value):
         lines.append("nobody to suggest")
     if out.unmapped:
         names = ", ".join(" ".join(name.split()) for name in out.unmapped)
         lines.append(f"not matched to one teammate: {names}")
     if out.candidates:
-        lines.append(f"request the review through {out.request_via} ({out.event_id})")
+        request = f"request the review through {out.request_via} " if out.request_via else ""
+        lines.append(f"{request}({out.event_id})")
     return "\n".join(lines)
 
 
@@ -196,7 +199,7 @@ TOOLS: tuple[ToolSpec, ...] = (
     ),
     ToolSpec(
         name="suggest",
-        description="Ask who should hear about a change. kind=review ranks possible reviewers for a pull request, with reasons. Nothing is sent to anyone.",
+        description="Ask who to involve. kind=review ranks possible reviewers for a pull request; kind=contact ranks who on the team knows about a topic or some files. Each comes with reasons. Nothing is sent to anyone.",
         input_model=schemas.SuggestInput,
         output_model=schemas.SuggestOutput,
         handler=handlers.suggest,

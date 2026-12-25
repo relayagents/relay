@@ -16,6 +16,7 @@ from relayagents.core.models import EventRow
 _TEXT_FIELDS = (
     "text",
     "statement",
+    "topic",
     "title",
     "details",
     "rationale",
@@ -64,6 +65,21 @@ def event_summary(event: Event) -> str:
         if p.get(key):
             return f"[{event.type}] {p[key]}"
     return f"[{event.type}]"
+
+
+def short_line(text: str, limit: int) -> str:
+    """Free text as one short line that is safe to show inside double quotes."""
+    return " ".join(text.split()).replace('"', "'")[:limit]
+
+
+def search_terms(query: str) -> list[str]:
+    """The words ``keyword_search`` looks for: three or more letters or digits, lower case.
+
+    No ``%`` can get into the ILIKE pattern, because a word holds only letters, digits, and
+    ``_``. ``_`` stands for any one character there, which is welcome inside a word
+    (``rate_limit`` also finds "rate limit"), but underscores alone would match every event.
+    """
+    return [t for t in re.split(r"\W+", query.lower()) if len(t.strip("_")) > 2]
 
 
 _SECONDS_PER_UNIT = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}
@@ -213,11 +229,19 @@ class EventStore:
         return int(await self.session.scalar(select(func.count()).select_from(EventRow)) or 0)
 
     async def keyword_search(
-        self, query: str, *, limit: int = 10, types: Sequence[str] | None = None
+        self,
+        query: str,
+        *,
+        limit: int = 10,
+        types: Sequence[str] | None = None,
+        by_actor: bool = False,
     ) -> list[tuple[Event, float]]:
         """Naive lexical search: each query term must match; score = fraction of terms matched
-        weighted by recency. Good enough as the "event log" leg of hybrid recall."""
-        terms = [t for t in re.split(r"\W+", query.lower()) if len(t) > 2]
+        weighted by recency. Good enough as the "event log" leg of hybrid recall.
+
+        ``by_actor`` takes the newest match of every actor and type before anyone's second, so
+        ``limit`` never hides one person behind another who posts more."""
+        terms = search_terms(query)
         if not terms:
             return []
         stmt = select(EventRow)
@@ -226,6 +250,12 @@ class EventStore:
         stmt = stmt.where(EventRow.text_index != "")
         for t in terms[:6]:
             stmt = stmt.where(EventRow.text_index.ilike(f"%{t}%"))
+        if by_actor:
+            stmt = stmt.order_by(
+                func.row_number().over(
+                    partition_by=(EventRow.actor_id, EventRow.type), order_by=EventRow.seq.desc()
+                )
+            )
         stmt = stmt.order_by(EventRow.seq.desc()).limit(limit)
         rows = (await self.session.scalars(stmt)).all()
         out: list[tuple[Event, float]] = []

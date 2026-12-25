@@ -305,20 +305,23 @@ class SuggestionCandidate(BaseModel):
     user: str = Field(description="Relay user id.")
     score: float = Field(ge=0)
     reasons: list[str] = Field(default_factory=list)
+    event_ids: list[str] = Field(default_factory=list, description="Events the reasons cite.")
 
 
 class SuggestionMade(Payload):
-    """Relay told an agent who should hear about a change (ADR-0014). Nothing was sent to anyone."""
+    """Relay told an agent who should hear about a change (``review``, ADR-0014) or who knows about
+    something (``contact``, ADR-0015). Nothing was sent to anyone."""
 
     type: Literal["suggestion.made"] = "suggestion.made"
-    kind: Literal["review"] = "review"
-    repo: str = Field(description="Repository as owner/name.")
+    kind: Literal["review", "contact"] = "review"
+    repo: str | None = Field(default=None, description="Repository as owner/name.")
     pr: int | None = None
     pr_author: str | None = Field(default=None, description="GitHub login, as the agent sent it.")
     paths: list[str] = Field(default_factory=list)
+    topics: list[str] = Field(default_factory=list, description="What a contact should know.")
     summary: str | None = None
-    needs_review: bool
-    needs_review_reason: str
+    needs_review: bool | None = Field(default=None, description="None for a contact.")
+    needs_review_reason: str | None = None
     candidates: list[SuggestionCandidate] = Field(default_factory=list)
     unmapped: list[str] = Field(
         default_factory=list, description="Owners and authors that match no Relay user."
