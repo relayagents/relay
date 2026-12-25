@@ -6,6 +6,7 @@ import httpx
 import pytest
 
 from relayagents.api.a2a_broker import broker
+from relayagents.api.a2a_broker.types import Message
 from relayagents.api.auth import DEFAULT_SCOPES, mint_token
 from relayagents.api.routes.users import AddUserIn, approve_device, create_user_with_tokens
 from relayagents.core.events import Actor, Event, QuestionOpened
@@ -615,8 +616,6 @@ async def test_the_assignee_can_ask_in_an_items_thread(
     client: httpx.AsyncClient, services, team
 ) -> None:  # type: ignore[no-untyped-def]
     # The PM opens each dispatched item's conversation under the item id; the assignee is in it.
-    from relayagents.api.a2a_broker import broker
-    from relayagents.api.a2a_broker.types import Message
     from relayagents.workers.pm import PM_ACTOR
 
     async with services.db.session() as session:
@@ -657,10 +656,20 @@ async def test_an_item_thread_is_open_to_whoever_has_the_item(
 
 
 async def test_an_item_named_after_a_conversation_does_not_open_it(
-    client: httpx.AsyncClient, team
+    client: httpx.AsyncClient, services, team
 ) -> None:  # type: ignore[no-untyped-def]
+    # An A2A client once chose any id for its conversation, so an old one may look like an item's.
+    async with services.db.session() as session:
+        await broker.send_message(
+            session,
+            from_actor=Actor.agent("ada.claude-code"),
+            to_agent="grace.claude-code",
+            message=Message.from_text("just us", context_id="item_old"),
+            thread_checked=True,
+        )
+        await session.commit()
     thread = (await _ask(client, team["ada"]["agent"], "grace")).json()["thread_id"]
-    for taken in (thread, "tokens:ada"):
+    for taken in ("item_old", thread, "tokens:ada"):
         await _create_item(client, team["linus"]["human"], taken, "linus")
         assert (await _ask(client, team["linus"]["agent"], "ada", taken)).status_code == 400
 

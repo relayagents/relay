@@ -15,7 +15,13 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from relayagents.core.config import Settings
 from relayagents.core.db import Database
-from relayagents.core.events import ActionItemUpdated, Actor, Event
+from relayagents.core.events import (
+    ActionItemCreated,
+    ActionItemUpdated,
+    Actor,
+    DecisionMade,
+    Event,
+)
 from relayagents.core.models import ActionItemRow
 from relayagents.core.projections import apply, rebuild
 from relayagents.core.store import EventStore
@@ -111,3 +117,33 @@ async def test_a_replay_does_not_leave_items_unowned_meanwhile(
         await replay.commit()
         r = await take
     assert r.status_code == 403 and "assigned to grace" in r.json()["detail"], r.text
+
+
+async def test_a_replay_and_an_extraction_do_not_block_each_other(services) -> None:  # type: ignore[no-untyped-def]
+    # Review of #59: a replay locked the items and then waited for a decision that extraction had
+    # just superseded, while extraction waited to add its next item. PostgreSQL ended one of them.
+    def made(payload: DecisionMade | ActionItemCreated) -> Event:
+        return Event.new(payload, actor=Actor.system("relay.extractor"), source="meeting")
+
+    async def replay() -> None:
+        async with services.db.session() as session:
+            await rebuild(session, EventStore(session))
+            await session.commit()
+
+    async with services.db.session() as extraction, services.db.session() as watch:
+
+        async def write(payload: DecisionMade | ActionItemCreated) -> None:
+            event = made(payload)
+            await EventStore(extraction).append(event)
+            await apply(extraction, event)
+
+        await write(DecisionMade(decision_id="dec_old", statement="Redis"))
+        await extraction.commit()
+        await write(DecisionMade(decision_id="dec_new", statement="arq", supersedes="dec_old"))
+        replaying = asyncio.create_task(replay())
+        await _blocked(watch)
+        await write(ActionItemCreated(item_id="item_next", title="Move the jobs"))
+        await extraction.commit()
+        await replaying
+    async with services.db.session() as session:
+        assert await session.get(ActionItemRow, "item_next") is not None

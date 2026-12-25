@@ -72,9 +72,11 @@ async def thread_participants(session: AsyncSession, thread_id: str) -> set[str]
             users.add(Actor.agent(p.to_agent).user_id)
         elif isinstance(p, QuestionOpened) and p.asked_of:
             users.add(p.asked_of)
-    # An item's conversation has the item's id, and whoever has the item takes part. Only ids like
-    # Relay's own count: a caller could name an item after someone else's thread.
-    if thread_id.startswith("item_") and (item := await session.get(ActionItemRow, thread_id)):
+    # An item's conversation has the item's id, and whoever has the item takes part. That holds only
+    # for an id like Relay's own, and only if the item was there first: a caller could name an item
+    # after someone else's thread.
+    item = await session.get(ActionItemRow, thread_id) if thread_id.startswith("item_") else None
+    if item is not None and not (found and found[0].ts < item.created_at):
         owner = await item_owner(session, item)
         users.update([owner] if owner else [])
     return users
