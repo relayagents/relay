@@ -27,6 +27,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from relayagents.connectors.slack.chat import plain
 from relayagents.core import approvals
 from relayagents.core.events import (
     ActionItemClosed,
@@ -35,6 +36,9 @@ from relayagents.core.events import (
     ApprovalRequested,
     Event,
     Provenance,
+    PullMerged,
+    PullOpened,
+    PullSnapshot,
     ReportPosted,
     StandupPosted,
 )
@@ -42,6 +46,7 @@ from relayagents.core.indexing import index_later
 from relayagents.core.models import StandupClaimRow, UserRow
 from relayagents.core.projections import list_items
 from relayagents.core.store import EventStore
+from relayagents.core.suggestions import resolve_identities
 from relayagents.tools.context import Services
 
 DRAFT_TTL_S = 12 * 3600
@@ -88,14 +93,36 @@ def reports_closed_as_done(events: list[Event]) -> set[str]:
     return out
 
 
+PULL_TYPES = ("pr.opened", "pr.updated", "pr.closed", "pr.merged")
+
+
+def pull_line(p: PullSnapshot) -> str:
+    return f"{p.repo}#{p.number} {plain(p.title)}"
+
+
+def superseded_openings(events: list[Event]) -> set[str]:
+    """An opening stops being Doing on close, merge or conversion to draft."""
+    doing: dict[tuple[str, int], str] = {}
+    superseded = set()
+    for event in events:
+        p = event.payload
+        if not isinstance(p, PullSnapshot):
+            continue
+        key = p.repo, p.number
+        if (p.draft or p.closed_at) and key in doing:
+            superseded.add(doing.pop(key))
+        if isinstance(p, PullOpened):
+            doing[key] = event.id
+    return superseded
+
+
 async def gather(
     session: AsyncSession, user_id: str, *, hours: int = 24, now: datetime | None = None
 ) -> StandupDraft:
     """The sourced skeleton: every line cites an event id. The agent may reword but not add facts."""
     now = now or datetime.now(UTC)
-    events = await EventStore(session).query(
-        since=now - timedelta(hours=hours), user_id=user_id, limit=1000
-    )
+    store, since = EventStore(session), now - timedelta(hours=hours)
+    events = await store.query(since=since, user_id=user_id, limit=1000)
     draft = StandupDraft(user_id=user_id)
     closed_reports = reports_closed_as_done(events)
     for e in events:
@@ -111,6 +138,20 @@ async def gather(
         else:
             continue
         draft.cited_event_ids.append(e.id)
+    # The watcher records GitHub logins. Whose they are is looked up now, so a corrected login
+    # corrects the standup too.
+    pulls = await store.query(since=since, types=PULL_TYPES, limit=5000)
+    logins = {e.payload.author for e in pulls if isinstance(e.payload, PullSnapshot)}
+    people, _ = await resolve_identities(session, logins)
+    superseded = superseded_openings(pulls)
+    for e in pulls:
+        p = e.payload
+        if not isinstance(p, PullOpened | PullMerged) or people.get(p.author) != user_id:
+            continue
+        if e.id not in superseded:
+            lines = draft.done if isinstance(p, PullMerged) else draft.doing
+            lines.append(f"{pull_line(p)} [{e.id}]")
+            draft.cited_event_ids.append(e.id)
     open_items = await list_items(session, assignee=user_id, status="open")
     reported = {
         e.payload.item_id  # type: ignore[attr-defined]

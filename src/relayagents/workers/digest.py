@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 
+from relayagents.connectors.slack.chat import plain
 from relayagents.core.events import (
     ActionItemClosed,
     ActionItemUpdated,
@@ -13,29 +15,40 @@ from relayagents.core.events import (
     DigestPosted,
     Event,
     Provenance,
+    PullMerged,
     QuestionOpened,
     ReportPosted,
     StandupPosted,
 )
 from relayagents.core.indexing import index_later
 from relayagents.core.store import EventStore
+from relayagents.core.suggestions import resolve_identities
 from relayagents.tools.context import Services
-from relayagents.workers.standup import reports_closed_as_done
+from relayagents.workers.standup import pull_line, reports_closed_as_done, superseded_openings
 
 DIGEST_ACTOR = Actor.system("relay.digest")
 
 
 def build_digest(
-    events: list[Event], *, window_start: datetime, window_end: datetime
+    events: list[Event],
+    *,
+    window_start: datetime,
+    window_end: datetime,
+    people: Mapping[str, str] | None = None,
 ) -> DigestPosted:
+    """``people`` maps the GitHub logins of pull request authors to Relay users."""
     shipped, in_progress, blockers, needed, cited = [], [], [], [], []
     closed_reports = reports_closed_as_done(events)  # already under Shipped, as their closure
-    shown: set[str] = set()  # events that produced a line of their own
+    shown: set[str] = superseded_openings(events)  # omit obsolete Doing lines too
     standups: list[StandupPosted] = []
     for e in events:
         p = e.payload
         if isinstance(p, ActionItemClosed) and p.resolution == "done":
             shipped.append(f"{p.note or p.item_id} ({e.actor.user_id})")
+            shown.add(e.id)
+        elif isinstance(p, PullMerged):
+            author = (people or {}).get(p.author) or plain(p.author)
+            shipped.append(f"{pull_line(p)} ({author})")
             shown.add(e.id)
         elif isinstance(p, ReportPosted):
             if e.id not in closed_reports:
@@ -119,7 +132,9 @@ async def post_digest(services: Services, *, hours: int = 24, now: datetime | No
         store = EventStore(session)
         events = await store.query(since=start, until=now, limit=5000)
         events = [e for e in events if not e.type.startswith("tool.") and e.type != "digest.posted"]
-        digest = build_digest(events, window_start=start, window_end=now)
+        logins = {e.payload.author for e in events if isinstance(e.payload, PullMerged)}
+        people, _ = await resolve_identities(session, logins)
+        digest = build_digest(events, window_start=start, window_end=now, people=people)
         text = render_digest(digest)
         if services.chat is not None and services.settings.slack_team_channel:
             try:
