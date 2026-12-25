@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import httpx
+import pytest
 
 from relayagents.api.auth import DEFAULT_SCOPES, mint_token
-from relayagents.api.routes.users import approve_device
+from relayagents.api.routes.users import AddUserIn, approve_device, create_user_with_tokens
 from relayagents.core.events import Actor
 from relayagents.tools.rest import TOOLS_PREFIX
 from relayagents.tools.runtime import redact
@@ -507,6 +508,36 @@ async def test_an_unassigned_item_can_be_closed_by_anyone(client: httpx.AsyncCli
     assert r.status_code == 200 and r.json()["closed_item_id"] == "item_u"
 
 
+@pytest.mark.parametrize("nobody", ["", "  ", "grcae"])
+async def test_an_item_assigned_to_nobody_we_know_is_unassigned(
+    client: httpx.AsyncClient, team, nobody: str
+) -> None:  # type: ignore[no-untyped-def]
+    # Review of #59: meeting participants are not checked against known users, so an item can be
+    # assigned to "" or to a misspelled name. Nobody could then close or reassign it.
+    async def publish(tok: str, **payload: str) -> httpx.Response:
+        return await client.post("/v1/events", json={"payload": payload}, headers=auth(tok))
+
+    for kind in ("human", "agent"):
+        tok = team["linus"][kind]
+        for n in ("report", "closed", "updated"):
+            await _create_item(client, team["ada"]["human"], f"item_{kind}_{n}", nobody)
+        r = await client.post(
+            f"{TOOLS_PREFIX}/report",
+            json={"text": "did it", "item_id": f"item_{kind}_report", "close_item": True},
+            headers=auth(tok),
+        )
+        assert r.status_code == 200, r.text
+        assert r.json()["closed_item_id"] == f"item_{kind}_report"
+        r = await publish(tok, type="action_item.closed", item_id=f"item_{kind}_closed")
+        assert r.status_code == 201, r.text
+        # handing it to a real person makes it theirs, and only theirs
+        item = {"type": "action_item.updated", "item_id": f"item_{kind}_updated"}
+        r = await publish(tok, **item, assignee="grace")
+        assert r.status_code == 201, r.text
+        r = await publish(tok, **item, assignee="linus")
+        assert r.status_code == 403 and "assigned to grace" in r.json()["detail"], r.text
+
+
 async def _ask(client: httpx.AsyncClient, tok: str, user: str, thread_id: str | None = None):  # type: ignore[no-untyped-def]
     body = {"user": user, "question": "status?"}
     if thread_id is not None:
@@ -560,6 +591,22 @@ async def test_participants_can_continue_a_thread(client: httpx.AsyncClient, tea
         "/a2a/agents/grace.claude-code", json=send, headers=auth(team["linus"]["agent"])
     )
     assert r.json()["result"]["contextId"] == thread, r.text
+
+
+async def test_a_conversation_with_someone_who_has_no_agent_has_participants_too(
+    client: httpx.AsyncClient, services, team
+) -> None:  # type: ignore[no-untyped-def]
+    # With no agent to hand it to there is no agent.message (ADR-0011): the question.opened that
+    # `ask` writes is the only record of who takes part.
+    made = await create_user_with_tokens(
+        services, AddUserIn(id="edsger", display_name="Edsger"), issued_by=Actor.system("test")
+    )
+    r = await _ask(client, team["ada"]["agent"], "edsger")
+    assert r.json()["to_agent"] is None, r.text
+    thread = r.json()["thread_id"]
+    for tok, who in ((team["ada"]["human"], "edsger"), (made.human_token, "ada")):
+        assert (await _ask(client, tok, who, thread)).status_code == 200
+    assert (await _ask(client, team["linus"]["human"], "edsger", thread)).status_code == 400
 
 
 async def test_the_assignee_can_ask_in_an_items_thread(

@@ -29,7 +29,7 @@ from relayagents.core.indexing import index_later
 from relayagents.core.models import ActionItemRow, DecisionRow, UserRow
 from relayagents.core.permissions import is_forbidden, may_change_item, policy_for
 from relayagents.core.projections import apply as project
-from relayagents.core.projections import decision_meetings, list_decisions, list_items
+from relayagents.core.projections import decision_meetings, item_owner, list_decisions, list_items
 from relayagents.core.protocols import MemoryHit
 from relayagents.core.redact import redact
 from relayagents.core.store import EventStore, parse_since
@@ -163,13 +163,17 @@ async def report(ctx: ToolContext, inp: ReportInput) -> ReportOutput:
     async with ctx.db.session() as session:
         # Check before appending: the log is append-only, so a report or closure pointing at an
         # item that does not exist, or a closure that was not allowed, could never be taken back.
-        item = await session.get(ActionItemRow, inp.item_id) if inp.item_id else None
-        if inp.item_id and item is None:
-            raise ToolError(f"no such action item: {inp.item_id}")
-        if inp.close_item and item is not None and not may_change_item(item.assignee, ctx.user_id):
-            raise ToolError(
-                f"action item {item.id} is assigned to {item.assignee}; only they can close it"
-            )
+        # A closure locks the item, so a concurrent reassignment cannot land after the check.
+        if inp.item_id:
+            item = await session.get(ActionItemRow, inp.item_id, with_for_update=inp.close_item)
+            if item is None:
+                raise ToolError(f"no such action item: {inp.item_id}")
+            if inp.close_item:
+                owner = await item_owner(session, item)
+                if not may_change_item(owner, ctx.user_id):
+                    raise ToolError(
+                        f"action item {item.id} is assigned to {owner}; only they can close it"
+                    )
         store = EventStore(session)
         thread = inp.item_id
         ev = Event.new(

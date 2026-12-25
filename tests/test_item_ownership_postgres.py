@@ -1,0 +1,86 @@
+"""Item ownership under concurrency. SQLite has no row locks, so this needs PostgreSQL."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+from collections.abc import AsyncIterator
+from uuid import uuid4
+
+import httpx
+import pytest
+from sqlalchemy import text
+from sqlalchemy.engine import make_url
+from sqlalchemy.ext.asyncio import create_async_engine
+
+from relayagents.core.config import Settings
+from relayagents.core.db import Database
+from relayagents.core.events import ActionItemUpdated, Actor, Event
+from relayagents.core.models import ActionItemRow
+from relayagents.core.projections import apply
+from relayagents.tools.rest import TOOLS_PREFIX
+from tests.conftest import auth, create_item
+
+PG_URL = os.environ.get("RELAY_TEST_POSTGRES_URL", "")
+pytestmark = pytest.mark.skipif(not PG_URL, reason="RELAY_TEST_POSTGRES_URL not set")
+
+
+@pytest.fixture
+async def settings(settings: Settings) -> AsyncIterator[Settings]:
+    """The usual fixtures, on a new PostgreSQL database that is dropped afterwards."""
+    name = f"relay_test_{uuid4().hex}"
+    url = make_url(PG_URL).set(database=name).render_as_string(hide_password=False)
+    admin = create_async_engine(PG_URL, isolation_level="AUTOCOMMIT")
+    async with admin.connect() as conn:
+        await conn.execute(text(f"CREATE DATABASE {name}"))
+        db = Database(url)
+        async with db.engine.begin() as own:
+            await own.execute(text("CREATE EXTENSION vector"))
+        await db.dispose()
+        yield settings.model_copy(update={"database_url": url})
+        await conn.execute(text(f"DROP DATABASE {name} WITH (FORCE)"))
+    await admin.dispose()
+
+
+@pytest.mark.parametrize("path", ["report", "events"])
+async def test_a_closure_that_races_a_reassignment_is_refused(
+    client: httpx.AsyncClient, services, team, path: str
+) -> None:  # type: ignore[no-untyped-def]
+    # Grace hands the item to Linus while her agent closes it. The closure used to pass its check
+    # on the old assignee, wait for the reassignment to commit, and then close Linus's item.
+    await create_item(client, team["ada"]["human"], "item_race", "grace")
+    url, body = {
+        "report": (
+            f"{TOOLS_PREFIX}/report",
+            {"text": "done", "item_id": "item_race", "close_item": True},
+        ),
+        "events": (
+            "/v1/events",
+            {"payload": {"type": "action_item.closed", "item_id": "item_race"}},
+        ),
+    }[path]
+    async with services.db.session() as handoff, services.db.session() as watch:
+        await apply(
+            handoff,
+            Event.new(
+                ActionItemUpdated(item_id="item_race", assignee="linus"),
+                actor=Actor.human("grace"),
+                source="api",
+            ),
+        )
+        close = asyncio.create_task(
+            client.post(url, json=body, headers=auth(team["grace"]["agent"]))
+        )
+        waiting = text(
+            "SELECT count(*) FROM pg_stat_activity"
+            " WHERE datname = current_database() AND wait_event_type = 'Lock'"
+        )
+        async with asyncio.timeout(10):
+            while not await watch.scalar(waiting):
+                await asyncio.sleep(0.02)
+        await handoff.commit()
+        r = await close
+    assert r.status_code in (400, 403) and "assigned to linus" in r.json()["detail"], r.text
+    async with services.db.session() as session:
+        item = await session.get(ActionItemRow, "item_race")
+        assert item is not None and (item.assignee, item.status) == ("linus", "open")

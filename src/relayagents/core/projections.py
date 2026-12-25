@@ -18,7 +18,7 @@ from relayagents.core.events import (
     DecisionMade,
     Event,
 )
-from relayagents.core.models import ActionItemRow, DecisionRow, EventRow, MeetingRow
+from relayagents.core.models import ActionItemRow, DecisionRow, EventRow, MeetingRow, UserRow
 from relayagents.core.store import EventStore
 
 
@@ -105,6 +105,17 @@ async def list_items(
         stmt = stmt.where(ActionItemRow.status == status)
     stmt = stmt.order_by(ActionItemRow.updated_at.desc()).limit(limit)
     return list((await session.scalars(stmt)).all())
+
+
+async def item_owner(session: AsyncSession, item: ActionItemRow) -> str | None:
+    """The user an item belongs to, or None when it is nobody's.
+
+    Extraction takes assignees from the meeting's participants, which are not checked against
+    users. A blank or misspelled assignee is therefore nobody: owned by a name no one can sign in
+    as, the item could never be closed or reassigned.
+    """
+    user = await session.get(UserRow, item.assignee) if item.assignee else None
+    return user.id if user else None
 
 
 async def list_decisions(

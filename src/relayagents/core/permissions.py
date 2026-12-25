@@ -51,8 +51,9 @@ def is_forbidden(action_type: str) -> bool:
     return policy_for(action_type) == "forbid"
 
 
-def may_change_item(assignee: str | None, user_id: str) -> bool:
+def may_change_item(owner: str | None, user_id: str) -> bool:
     """An assigned action item belongs to its assignee: only they (their human or any of their
-    agents) may update or close it, which includes handing it to someone else. An unassigned item
-    is nobody's, so anyone may. Anyone may still report progress on any item."""
-    return assignee is None or assignee == user_id
+    agents) may update or close it, which includes handing it to someone else. An item without an
+    owner (``projections.item_owner``) is nobody's, so anyone may. Anyone may still report progress
+    on any item."""
+    return owner is None or owner == user_id
