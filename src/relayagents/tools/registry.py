@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 from relayagents.tools import handlers, schemas
-from relayagents.tools.spec import ToolSpec
+from relayagents.tools.spec import ToolSpec, one_line, rows
 
 
 def _render_items(out: schemas.ItemsOutput) -> str:
     items = out.items
     if not items:
         return "no items"
-    return "\n".join(
-        f"{i.id}  [{i.status:<11}] {i.title}" + (f"  → {i.assignee}" if i.assignee else "")
+    return rows(
+        f"{i.id}  [{i.status:<11}] {one_line(i.title)}"
+        + (f"  → {i.assignee}" if i.assignee else "")
         for i in items
     )
 
@@ -26,16 +27,18 @@ def _render_events(out: schemas.EventsOutput) -> str:
         text = next(
             (str(p[k]) for k in ("statement", "text", "title", "action", "answer") if p.get(k)), ""
         )
-        lines.append(f"{e.ts:%Y-%m-%d %H:%M}  {e.id}  {e.type:<22} {e.actor.id:<18} {text[:80]}")
-    return "\n".join(lines)
+        lines.append(
+            f"{e.ts:%Y-%m-%d %H:%M}  {e.id}  {e.type:<22} {e.actor.id:<18} {one_line(text)[:80]}"
+        )
+    return rows(lines)
 
 
 def _render_recall(out: schemas.RecallOutput) -> str:
     hits = out.hits
     if not hits:
         return "nothing found"
-    return "\n".join(
-        f"{h.score:.2f} {h.kind:<6} {h.text[:100]}  ({', '.join(h.event_ids) or h.ref or ''})"
+    return rows(
+        f"{h.score:.2f} {h.kind:<6} {one_line(h.text)[:100]}  ({', '.join(h.event_ids) or h.ref or ''})"
         for h in hits
     )
 
@@ -44,9 +47,8 @@ def _render_decisions(out: schemas.DecisionsOutput) -> str:
     ds = out.decisions
     if not ds:
         return "no decisions"
-    return "\n".join(  # one line per decision, whatever the stored text holds
-        f"{d.decided_at:%Y-%m-%d}  {d.id}  {' '.join(d.statement.split())}  "
-        f"({' '.join(d.attribution.split())})"
+    return rows(
+        f"{d.decided_at:%Y-%m-%d}  {d.id}  {one_line(d.statement)}  ({one_line(d.attribution)})"
         + (f"  [superseded by {d.superseded_by}]" if d.superseded_by else "")
         for d in ds
     )

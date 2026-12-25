@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -9,6 +9,27 @@ from pydantic import BaseModel
 from relayagents.tools.context import ToolContext
 
 Handler = Callable[[ToolContext, Any], Awaitable[BaseModel]]
+
+
+def rows(lines: Iterable[str]) -> str:
+    """Results as the CLI prints them, one to a line whatever their fields hold.
+
+    Anything a caller stored may be in them. A line break would start a line that looks like another
+    result, and some characters move the terminal's cursor or show text in another order than it is
+    in, so those are written out, as ``\\n``. Only the two that join letters and emoji stay.
+    """
+    return "\n".join(
+        "".join(
+            c if c.isprintable() or c in "\u200c\u200d" else c.encode("unicode_escape").decode()
+            for c in line
+        )
+        for line in lines
+    )
+
+
+def one_line(text: str) -> str:
+    """Text whose line breaks do not matter, for one of the ``rows``."""
+    return " ".join(text.split())
 
 
 @dataclass(frozen=True)
