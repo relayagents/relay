@@ -9,6 +9,7 @@ from pydantic import AfterValidator, BaseModel
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from relayagents.api.a2a_broker.broker import thread_participants
 from relayagents.api.auth import events_read_principal, events_write_principal, get_services
 from relayagents.core.events import (
     EVENT_TYPES,
@@ -17,10 +18,12 @@ from relayagents.core.events import (
     ActionItemUpdated,
     DecisionMade,
     Event,
+    QuestionAnswered,
+    QuestionOpened,
     ReportPosted,
 )
 from relayagents.core.indexing import index_later
-from relayagents.core.models import ActionItemRow, DecisionRow
+from relayagents.core.models import ActionItemRow, DecisionRow, MeetingRow
 from relayagents.core.permissions import may_change_item
 from relayagents.core.projections import apply as project
 from relayagents.core.projections import item_owner
@@ -66,6 +69,9 @@ async def _authorize(session: AsyncSession, event: Event, user_id: str) -> None:
     elif isinstance(p, ActionItemCreated):
         if p.assignee not in (None, user_id):
             raise HTTPException(403, "publish an action item for yourself, or leave it unassigned")
+        if not p.item_id.startswith("item_"):
+            # Item ids are thread ids too (below): one named `tokens:ada` would open that thread.
+            raise HTTPException(422, "item_id must start with 'item_', like the ids Relay makes")
         if await session.get(ActionItemRow, p.item_id) is not None:
             raise HTTPException(409, f"action item {p.item_id} already exists")
     elif isinstance(p, DecisionMade):
@@ -75,6 +81,40 @@ async def _authorize(session: AsyncSession, event: Event, user_id: str) -> None:
             raise HTTPException(403, "decided_by may name only you; leave it empty otherwise")
         if await session.get(DecisionRow, p.decision_id) is not None:
             raise HTTPException(409, f"decision {p.decision_id} already exists")
+    elif isinstance(p, QuestionOpened):
+        if await EventStore(session).question(p.question_id) is not None:
+            raise HTTPException(409, f"question {p.question_id} already exists")
+    elif isinstance(p, QuestionAnswered):
+        question = await EventStore(session).question(p.question_id)
+        if question is None:
+            raise HTTPException(404, f"no such question: {p.question_id}")
+        assert isinstance(question.payload, QuestionOpened)
+        # One addressed to nobody goes to the whole team, in the digest and the meeting summary.
+        asked_of = question.payload.asked_of
+        if (
+            asked_of
+            and user_id not in (asked_of, question.actor.user_id)
+            and not await _takes_part(session, question.thread_id, user_id)
+        ):
+            raise HTTPException(403, f"you are not part of question {p.question_id}")
+    # Anyone may file under an item, as `report` does; under anything else, only who is in it.
+    thread = event.thread_id
+    if (
+        thread is not None
+        and await session.get(ActionItemRow, thread) is None
+        and not await _takes_part(session, thread, user_id)
+    ):
+        raise HTTPException(403, f"thread {thread!r} is not yours to file under")
+
+
+async def _takes_part(session: AsyncSession, thread_id: str | None, user_id: str) -> bool:
+    """Whether a thread is a meeting this user attended or a conversation they take part in."""
+    if thread_id is None:
+        return False
+    meeting = await session.get(MeetingRow, thread_id)
+    if meeting is not None:
+        return user_id in meeting.participants
+    return user_id in await thread_participants(session, thread_id)
 
 
 class AppendIn(BaseModel):

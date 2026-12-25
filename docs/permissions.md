@@ -42,6 +42,14 @@ Rules that keep an agent from escalating to its human:
   - A decision may not set `supersedes` or name anyone but the caller in `decided_by` (403), or
     reuse the id of another decision (409). What replaces what is the extractor's call
     ([ADR-0005](adr/0005-team-memory-without-a-graph.md)).
+  - A question asked of someone may be answered only by them, by whoever asked it, and by whoever
+    takes part in the conversation, or attended the meeting, it was asked in (403). Anyone may
+    answer one addressed to nobody: the digest puts those to the whole team. The question must
+    exist (404), and a new one needs an id not in use (409).
+  - `thread_id` may be left out. Otherwise it must be an existing action item, a conversation the
+    caller takes part in, or a meeting whose participants include them (403). Item ids are thread
+    ids too, so a new item's id must start with `item_`, or it could be named after someone
+    else's thread (422).
 - `ask` and a new A2A `message/send` can name an existing thread only when the caller takes part in
   that conversation: they or their agents spoke in it, it was addressed to them, or it is about an
   item assigned to them.

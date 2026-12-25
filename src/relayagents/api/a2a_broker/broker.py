@@ -56,6 +56,8 @@ async def thread_participants(session: AsyncSession, thread_id: str) -> set[str]
     anyone make themselves, or anyone they name, a participant; one from extraction (source
     ``meeting``) would turn a meeting into a conversation.
     """
+    if not thread_id:
+        return set()  # the query below takes "" for "any thread"
     found = await EventStore(session).query(
         thread_id=thread_id,
         types=["agent.message", "question.opened"],
