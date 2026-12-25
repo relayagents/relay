@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 import time
 from collections import Counter
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -24,11 +24,12 @@ from relayagents.core.events import (
     DecisionMade,
     Event,
     QuestionAnswered,
+    QuestionOpened,
     ReportPosted,
 )
-from relayagents.core.models import ActionItemRow, DecisionRow, UserRow
+from relayagents.core.models import ActionItemRow, DecisionRow, EventRow, UserRow
 from relayagents.core.redact import redact
-from relayagents.core.store import EventStore, event_payload_get, short_line
+from relayagents.core.store import EventStore, event_payload_get, row_to_event, short_line
 
 # Two limits on the pattern matching one `suggest` call may cause. The CODEOWNERS and policy text
 # come from a repository, and a file can be written to be slow.
@@ -49,13 +50,14 @@ WEIGHT_TOPICS = 1.0  # team memory shows they know the topics asked about
 # Evidence older than this counts for STALE_SHARE of a topic.
 FRESH = timedelta(days=90)
 STALE_SHARE = 0.5
-# The event types that show someone knows about a topic; `_who_knows` says who that is.
+# The event types that show someone knows about a topic; `_evidence` says who that is.
 EVIDENCE_TYPES = (
     "decision.made",
     "action_item.created",
     "action_item.updated",
     "action_item.closed",
     "report.posted",
+    "question.opened",  # for its answers
     "question.answered",
 )
 EVENTS_PER_TOPIC = 200  # read for each topic, every actor's newest first
@@ -212,38 +214,50 @@ def score_reviewers(
     return sorted(scored, key=lambda s: (-s.score, s.user))
 
 
-def _who_knows(
-    event: Event, items: Mapping[str, ActionItemRow], superseded: set[str]
-) -> tuple[list[str | None], str]:
-    """The people an event points to, and what the reason says they did."""
+def _evidence(
+    event: Event,
+    items: Mapping[str, ActionItemRow],
+    superseded: set[str],
+    answers: Mapping[str, Sequence[Event]],
+) -> Iterator[tuple[str | None, Evidence]]:
+    """The people a matching event points to, each with what the reason says and cites."""
 
     def quote(text: str) -> str:  # masked before it is cut, or half a token would get through
         return f'"{short_line(redact(text), QUOTE_CHARS)}"'
 
+    def cite(did: str, event_id: str, ts: datetime) -> Evidence:
+        return Evidence(event_id, ts, f"{did} ({ts:%Y-%m-%d}, {event_id})")
+
+    author = event.actor.user_id
     match event.payload:
-        case DecisionMade() as p if event.source != "meeting":
+        case DecisionMade() as p if event.source != "meeting" and author in p.decided_by:
             # A meeting's decision is the team's (ADR-0013). For any other, only the publisher's own
             # name counts: anyone could have named a teammate. Someone whose decision was replaced
             # still knows why it was made.
             ending = ", since superseded" if p.decision_id in superseded else ""
-            publisher = event.actor.user_id
-            who = publisher if publisher in p.decided_by else None
-            return [who], f"decided {quote(p.statement)}{ending}"
+            yield author, cite(f"decided {quote(p.statement)}{ending}", event.id, event.ts)
         case ActionItemCreated() | ActionItemUpdated() | ActionItemClosed() as p:
             if item := items.get(p.item_id):
+                # Dated by the item's last change, not by the event that matched: whoever got an
+                # old item today is working on it now.
                 verb = "was" if item.status == "closed" else "is"
-                return [item.assignee], f"{verb} assigned {quote(item.title)}"
+                did = f"{verb} assigned {quote(item.title)}"
+                yield item.assignee, cite(did, item.last_event_id, item.updated_at)
         case ReportPosted() as p:
-            return [event.actor.user_id], f"reported {quote(p.text)}"
+            yield author, cite(f"reported {quote(p.text)}", event.id, event.ts)
         case QuestionAnswered() as p:
-            return [event.actor.user_id], f"answered {quote(p.answer)}"
-    return [], ""
+            yield author, cite(f"answered {quote(p.answer)}", event.id, event.ts)
+        case QuestionOpened() as p:  # points to whoever answered it, not to who asked
+            for answer in answers.get(p.question_id, ()):
+                assert isinstance(answer.payload, QuestionAnswered)
+                did = f"answered {quote(p.text)} with {quote(answer.payload.answer)}"
+                yield answer.actor.user_id, cite(did, answer.id, answer.ts)
 
 
 async def topic_evidence(session: AsyncSession, topics: Sequence[str]) -> dict[str, list[Evidence]]:
     """For each user, their newest evidence on every topic they have some on (ADR-0015).
 
-    One query per topic, so a common topic cannot hide the others, and three more for the people
+    One query per topic, so a common topic cannot hide the others, and four more for the people
     behind the events found. Names that are not Relay users are ignored.
     """
     store = EventStore(session)
@@ -256,6 +270,7 @@ async def topic_evidence(session: AsyncSession, topics: Sequence[str]) -> dict[s
     events = [event for hits in found for event, _ in hits]
     item_ids = {event_payload_get(e, "item_id") for e in events}
     decision_ids = {event_payload_get(e, "decision_id") for e in events}
+    question_ids = {e.payload.question_id for e in events if isinstance(e.payload, QuestionOpened)}
     items = {
         row.id: row
         for row in await session.scalars(
@@ -269,17 +284,25 @@ async def topic_evidence(session: AsyncSession, topics: Sequence[str]) -> dict[s
             )
         )
     )
+    answers: dict[str, list[Event]] = {}
+    for row in await session.scalars(
+        select(EventRow).where(
+            EventRow.type == "question.answered",
+            EventRow.payload["question_id"].as_string().in_(question_ids),
+        )
+    ):
+        answers.setdefault(row.payload["question_id"], []).append(row_to_event(row))
     users = set(await session.scalars(select(UserRow.id)))
 
     evidence: dict[str, list[Evidence]] = {}
     for hits in found:
-        newest: dict[str, Evidence] = {}
-        for event, _ in sorted(hits, key=lambda hit: hit[0].ts):
-            people, did = _who_knows(event, items, superseded)
-            for user in users.intersection(people):
-                newest[user] = Evidence(
-                    event.id, event.ts, f"{did} ({event.ts:%Y-%m-%d}, {event.id})"
-                )
+        known = [
+            (user, one)
+            for event, _ in hits
+            for user, one in _evidence(event, items, superseded, answers)
+            if user in users
+        ]
+        newest = dict(sorted(known, key=lambda pair: (pair[1].ts, pair[1].reason)))
         for user, one in newest.items():
             evidence.setdefault(user, []).append(one)
     return evidence
@@ -305,7 +328,7 @@ def score_contacts(
         share = sum(1.0 if now - e.ts <= FRESH else STALE_SHARE for e in known) / topics
         ranked[user] = Scored(
             user=user,
-            score=round(base.score + WEIGHT_TOPICS * share, 3),
+            score=base.score + WEIGHT_TOPICS * share,
             reasons=(*base.reasons, *dict.fromkeys(e.reason for e in known)),
             event_ids=tuple(dict.fromkeys(e.event_id for e in known)),
         )

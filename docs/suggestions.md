@@ -126,8 +126,9 @@ These events count as evidence, each for a person Relay knows:
 | Event that matches a topic | Who it points to |
 |---|---|
 | `decision.made` | whoever published it, if they named themselves in `decided_by`; nobody for a meeting's decision, which is the team's |
-| `action_item.created`, `.updated`, `.closed` | whoever the item is assigned to now |
-| `report.posted`, `question.answered` | the person who wrote it, also when their agent did |
+| `action_item.created`, `.updated`, `.closed` | whoever the item is assigned to now, dated by the item's last change |
+| `report.posted` | the person who wrote it, also when their agent did |
+| `question.answered`, or the `question.opened` it answers | the person who answered, also when their agent did |
 
 ```
 topics = (topics with evidence from the last 90 days + ½ × topics with only older evidence)
@@ -140,7 +141,8 @@ scores go to whoever has the newest evidence. For each topic Relay reads up to 2
 events, each author's newest first, so a busy teammate does not hide the others. Items that came
 out of meetings all have the same author, Relay itself, so on a very common topic the oldest of
 them can be left out. Reasons quote the first 100 characters of an event, or the title of the item
-it is about, on one line and with token-shaped text masked. An event is quoted whatever its
+it is about, on one line and with token-shaped text masked. An answer found by its question is
+quoted with the question, because it may say "no idea". An event is quoted whatever its
 `visibility`, as in `recall`: both values are open to the whole team.
 
 ## What Relay records

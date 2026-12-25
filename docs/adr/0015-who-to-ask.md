@@ -34,9 +34,9 @@ dataset, ran the experiment, or set up the server. Team memory alone misses quie
    | Event that matches a topic | Who it points to |
    |---|---|
    | `decision.made` | whoever published it, if they named themselves in `decided_by`; nobody for a meeting's decision (ADR-0013) |
-   | `action_item.created`, `.updated`, `.closed` | the item's current assignee |
+   | `action_item.created`, `.updated`, `.closed` | the item's current assignee, dated by the item's last change |
    | `report.posted` | the person who reported, also when their agent did |
-   | `question.answered` | the person who answered, also when their agent did |
+   | `question.answered`, or the `question.opened` it answers | the person who answered, also when their agent did |
 
    Being asked a question is not evidence, and neither is speaking in a meeting: a transcript
    mentions many things in passing, and speaker labels are optional (ADR-0013). A decision that was
@@ -90,6 +90,7 @@ dataset, ran the experiment, or set up the server. Team memory alone misses quie
   not used.
 - GitHub logins and emails are self-declared until the team concept lands (#27). The result is fit
   for a suggestion that a person reads, not for deciding who someone is.
+- An answer counts even when it says "no idea". The reason quotes it, so the person asking can tell.
 - Everyone on the node is a possible candidate until then, whatever project they work on.
 
 ## Revisit if

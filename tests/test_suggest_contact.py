@@ -130,12 +130,12 @@ async def test_a_note_on_an_item_counts_and_the_reason_names_the_item(
 
 
 async def test_an_item_points_to_its_current_assignee(services: Services, team: Team) -> None:
-    created = await _log(
+    await _log(
         services, ActionItemCreated(item_id="i", title="Ingest queue", assignee="grace"), GRACE
     )
-    await _log(services, ActionItemUpdated(item_id="i", assignee="linus"), GRACE)
+    handed_on = await _log(services, ActionItemUpdated(item_id="i", assignee="linus"), GRACE)
     (linus,) = await _rank(services, "ingest queue")
-    assert (linus.user, linus.event_ids) == ("linus", (created.id,))
+    assert (linus.user, linus.event_ids) == ("linus", (handed_on.id,))
 
 
 @pytest.mark.parametrize(
@@ -171,6 +171,43 @@ async def test_these_events_point_to_nobody(
 ) -> None:
     await _log(services, payload, Actor.system("relay.extractor"), source=source)
     assert await _rank(services, "ingest queue") == []
+
+
+async def test_a_decision_is_found_by_its_topic(services: Services, team: Team) -> None:
+    await _log(
+        services,
+        DecisionMade(
+            decision_id="d", statement="Use pgvector", topic="storage", decided_by=["grace"]
+        ),
+        GRACE,
+    )
+    assert _scores(await _rank(services, "storage")) == [("grace", 1.0)]
+
+
+async def test_an_answer_is_found_by_its_question(services: Services, team: Team) -> None:
+    question = QuestionOpened(question_id="q", text="How is the ingest queue run?")
+    await _log(services, question, Actor.human("ada"))
+    await _log(services, QuestionOpened(question_id="q2", text="Who has the badge?"), LINUS)
+    assert await _rank(services, "ingest queue") == []
+    reply = await _log(services, QuestionAnswered(question_id="q", answer="arq"), GRACES_AGENT)
+    await _log(services, QuestionAnswered(question_id="q2", answer="Me"), LINUS)
+    (grace,) = await _rank(services, "ingest queue")
+    assert (grace.user, grace.score, grace.event_ids) == ("grace", 1.0, (reply.id,))
+    # Both are shown, because the answer may be "no idea".
+    assert grace.reasons == (
+        f'answered "How is the ingest queue run?" with "arq" ({reply.ts:%Y-%m-%d}, {reply.id})',
+    )
+
+
+async def test_an_old_item_is_fresh_for_whoever_got_it_today(
+    services: Services, team: Team
+) -> None:
+    created = ActionItemCreated(item_id="i", title="Split the ingest queue", assignee="grace")
+    await _log(services, created, LINUS, days=200)
+    assert _scores(await _rank(services, "ingest queue")) == [("grace", 0.5)]
+    handed_on = await _log(services, ActionItemUpdated(item_id="i", assignee="linus"), GRACE)
+    (linus,) = await _rank(services, "ingest queue")
+    assert (linus.user, linus.score, linus.event_ids) == ("linus", 1.0, (handed_on.id,))
 
 
 async def test_nobody_can_make_a_teammate_the_one_who_decided(
@@ -287,11 +324,13 @@ async def test_the_number_of_queries_does_not_grow_with_the_log(
     for n in range(12):
         item = ActionItemCreated(item_id=f"i{n}", title="Ingest queue", assignee="grace")
         await _log(services, item, LINUS)
+        await _log(services, QuestionOpened(question_id=f"q{n}", text="Ingest queue?"), LINUS)
+        await _log(services, QuestionAnswered(question_id=f"q{n}", answer="arq"), GRACE)
     sent: list[str] = []
     engine = services.db.engine.sync_engine
     listen(engine, "before_cursor_execute", lambda *args: sent.append(args[2]))
     await _rank(services, "ingest queue", "speaker labels")
-    assert len([sql for sql in sent if sql.startswith("SELECT")]) == 5  # two topics and three more
+    assert len([sql for sql in sent if sql.startswith("SELECT")]) == 6  # two topics and four more
 
 
 # ---- topics as search text ------------------------------------------------------------------
@@ -430,13 +469,10 @@ async def test_the_log_explains_the_ranking_and_replays(
     client: httpx.AsyncClient, services: Services, team: Team
 ) -> None:
     secret = "ghp_" + "a1B2" * 8
-    created = await _log(
-        services,
-        ActionItemCreated(item_id="i", title="Ingest queue", assignee="grace"),
-        LINUS,
-        days=100,
-    )
-    await _log(services, ActionItemUpdated(item_id="i", assignee="linus"), GRACE)
+    created = ActionItemCreated(item_id="i", title="Ingest queue", assignee="grace")
+    await _log(services, created, LINUS, days=200)
+    handed_on = ActionItemUpdated(item_id="i", assignee="linus")
+    cited = await _log(services, handed_on, GRACE, days=100)
     body: dict[str, Any] = {
         "kind": "contact",
         "topics": ["ingest queue", " Ingest  QUEUE", secret],
@@ -452,7 +488,7 @@ async def test_the_log_explains_the_ranking_and_replays(
     assert made["payload"]["needs_review"] is made["payload"]["needs_review_reason"] is None
     (linus,) = made["payload"]["candidates"]
     # Half, for old evidence, of the one topic in two that anyone knows about.
-    assert (linus["user"], linus["score"], linus["event_ids"]) == ("linus", 0.25, [created.id])
+    assert (linus["user"], linus["score"], linus["event_ids"]) == ("linus", 0.25, [cited.id])
     (called,) = await _events(client, team["ada"]["human"], "tool.called")
     assert called["payload"]["arguments"]["topics"] == ["ingest queue", "***"]
     assert len(json.dumps(called)) < 1500

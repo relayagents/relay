@@ -16,6 +16,7 @@ from relayagents.core.models import EventRow
 _TEXT_FIELDS = (
     "text",
     "statement",
+    "topic",
     "title",
     "details",
     "rationale",
