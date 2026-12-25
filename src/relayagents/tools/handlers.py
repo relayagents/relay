@@ -39,7 +39,7 @@ from relayagents.core.projections import decision_meetings, list_decisions, list
 from relayagents.core.protocols import MemoryHit
 from relayagents.core.redact import redact
 from relayagents.core.repo_policy import parse_policy
-from relayagents.core.store import EventStore, parse_since
+from relayagents.core.store import EventStore, parse_since, short_line
 from relayagents.core.suggestions import (
     MATCH_BUDGET,
     MATCH_CPU_SECONDS,
@@ -340,10 +340,6 @@ async def decisions(ctx: ToolContext, inp: DecisionsInput) -> DecisionsOutput:
     return DecisionsOutput(decisions=[_decision(r, meetings.get(r.source_event_id)) for r in rows])
 
 
-def _short_line(text: str, limit: int) -> str:
-    return " ".join(text.split()).replace('"', "'")[:limit]
-
-
 def _decision(row: DecisionRow, meeting: tuple[str, str | None] | None) -> Decision:
     """A meeting's decision is credited to the team and names the meeting (ADR-0013). Older
     events may carry ``decided_by`` guessed from diarization; it is not shown for those."""
@@ -352,10 +348,10 @@ def _decision(row: DecisionRow, meeting: tuple[str, str | None] | None) -> Decis
     # as more than a name where an agent reads the attribution.
     if meeting:
         meeting_id, title = meeting
-        name = _short_line(title or "", 120) or _short_line(meeting_id, 120)
+        name = short_line(title or "", 120) or short_line(meeting_id, 120)
         attribution = f'Team decision in meeting "{name}"'
     elif decided_by:
-        attribution = "Decided by " + ", ".join(_short_line(n, 60) for n in decided_by[:10])
+        attribution = "Decided by " + ", ".join(short_line(n, 60) for n in decided_by[:10])
     else:
         attribution = "Team decision"
     return Decision(

@@ -32,21 +32,24 @@ dataset, ran the experiment, or set up the server. Team memory alone misses quie
 
    | Event that matches a topic | Who it points to |
    |---|---|
-   | `decision.made` | the people named in `decided_by`, if any |
+   | `decision.made` | the people named in `decided_by`, if any; nobody for a meeting's decision (ADR-0013) |
    | `action_item.created`, `.updated`, `.closed` | the item's current assignee |
    | `report.posted` | the person who reported, also when their agent did |
    | `question.answered` | the person who answered, also when their agent did |
 
    Being asked a question is not evidence, and neither is speaking in a meeting: a transcript
-   mentions many things in passing, and speaker labels are optional (ADR-0013).
-4. **Every reason from memory cites its event.** "reported 'moved ingest to its own queue' on
-   2026-11-03 (evt_...)". The person can check it, and the message to the teammate can say why
+   mentions many things in passing, and speaker labels are optional (ADR-0013). A decision that was
+   superseded still counts, because the person knows why it was made, and the reason says it was
+   superseded. A name that is not a Relay user is ignored.
+4. **Every reason from memory cites its event.** `reported "Moved ingest to its own queue"
+   (2026-11-03, evt_...)`. The person can check it, and the message to the teammate can say why
    they are being asked.
 5. **The score is a sum of shares, each between 0 and 1**, as in ADR-0014: ownership of the paths,
    recent commits to the paths, and topics. For topics, each one a person has evidence on counts
    1, or one half when their newest evidence is older than 90 days, divided by the number of
    topics asked about. Volume does not count: ten reports on one topic weigh as much as one, so
-   nobody rises by posting more. The weights and the 90 days are constants beside the code.
+   nobody rises by posting more. Equal scores, common when one topic is asked about, are ordered
+   by who has the newest evidence. The weights and the 90 days are constants beside the code.
 6. **Pull requests become a third repository source once the watcher lands** (ADR-0011 decision 5):
    people with open or recently merged pull requests on the same paths. The same source then serves
    `kind="review"`, as ADR-0014 decision 4 planned. It also covers repositories the agent has not
@@ -79,9 +82,11 @@ dataset, ran the experiment, or set up the server. Team memory alone misses quie
 ## Limits
 
 - Matching is by words. "GPU quota" does not find "cluster allocation" unless the agent asks for
-  both.
+  both. Words shorter than three letters are not searched, so a topic needs a longer one: "CI" is
+  refused, "CI runners" looks for "runners".
 - Meeting decisions name nobody (ADR-0013), so they point to a person only through the action
-  items that came out of them.
+  items that came out of them. Older ones may carry names guessed from speaker labels; those are
+  not used.
 - GitHub logins and emails are self-declared until the team concept lands (#27). The result is fit
   for a suggestion that a person reads, not for deciding who someone is.
 - Everyone on the node is a possible candidate until then, whatever project they work on.

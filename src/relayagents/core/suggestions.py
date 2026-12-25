@@ -1,7 +1,7 @@
-"""Who should hear about a change: mapping identities to members, and ranking them (ADR-0014).
+"""Who should hear about a change, and who knows about a topic (ADR-0014, ADR-0015).
 
-Deterministic code, no model. ``score_reviewers`` is pure; ``resolve_identities`` reads ``users``.
-A score ranks candidates against each other. It is not a probability.
+Deterministic code, no model: mapping identities to members, finding evidence in the event log,
+and ranking people. A score ranks candidates against each other. It is not a probability.
 """
 
 from __future__ import annotations
@@ -11,12 +11,24 @@ import time
 from collections import Counter
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from relayagents.core.codeowners import OwnerRule, matches
-from relayagents.core.models import UserRow
+from relayagents.core.events import (
+    ActionItemClosed,
+    ActionItemCreated,
+    ActionItemUpdated,
+    DecisionMade,
+    Event,
+    QuestionAnswered,
+    ReportPosted,
+)
+from relayagents.core.models import ActionItemRow, DecisionRow, UserRow
+from relayagents.core.redact import redact
+from relayagents.core.store import EventStore, event_payload_get, short_line
 
 # Two limits on the pattern matching one `suggest` call may cause. The CODEOWNERS and policy text
 # come from a repository, and a file can be written to be slow.
@@ -29,9 +41,25 @@ from relayagents.core.models import UserRow
 MATCH_BUDGET = 1_000_000
 MATCH_CPU_SECONDS = 2.0
 
-# How the ranking weighs its two signals; score_reviewers has the formula.
+# How the ranking weighs its signals; score_reviewers and score_contacts have the formulas.
 WEIGHT_OWNERSHIP = 1.0  # owning the changed files (CODEOWNERS)
 WEIGHT_FAMILIARITY = 1.0  # having written recent commits to them
+WEIGHT_TOPICS = 1.0  # team memory shows they know the topics asked about
+
+# Evidence older than this counts for STALE_SHARE of a topic.
+FRESH = timedelta(days=90)
+STALE_SHARE = 0.5
+# The event types that show someone knows about a topic; `_who_knows` says who that is.
+EVIDENCE_TYPES = (
+    "decision.made",
+    "action_item.created",
+    "action_item.updated",
+    "action_item.closed",
+    "report.posted",
+    "question.answered",
+)
+EVENTS_PER_TOPIC = 200  # read for each topic, every actor's newest first
+QUOTE_CHARS = 100
 
 # GitHub's private commit address: "12345+login@users.noreply.github.com", or without the id.
 _NOREPLY = re.compile(r"^(?:\d+\+)?([a-z0-9-]+)@users\.noreply\.github\.com$")
@@ -42,6 +70,16 @@ class Scored:
     user: str
     score: float
     reasons: tuple[str, ...]
+    event_ids: tuple[str, ...] = ()  # the events the reasons cite
+
+
+@dataclass(frozen=True)
+class Evidence:
+    """One event that shows a person knows about a topic."""
+
+    event_id: str
+    ts: datetime
+    reason: str
 
 
 def match_paths(
@@ -171,3 +209,105 @@ def score_reviewers(
             reasons.append(f"wrote {commits} of the last {total_commits} commits to these files")
         scored.append(Scored(user=user, score=score, reasons=tuple(reasons)))
     return sorted(scored, key=lambda s: (-s.score, s.user))
+
+
+def _who_knows(
+    event: Event, items: Mapping[str, ActionItemRow], superseded: set[str]
+) -> tuple[list[str | None], str]:
+    """The people an event points to, and what the reason says they did."""
+
+    def quote(text: str) -> str:  # masked before it is cut, or half a token would get through
+        return f'"{short_line(redact(text), QUOTE_CHARS)}"'
+
+    match event.payload:
+        case DecisionMade() as p if event.source != "meeting":
+            # A meeting's decision is the team's, and names on older ones were guessed (ADR-0013).
+            # Someone whose decision was replaced still knows why it was made.
+            ending = ", since superseded" if p.decision_id in superseded else ""
+            return [*p.decided_by], f"decided {quote(p.statement)}{ending}"
+        case ActionItemCreated() | ActionItemUpdated() | ActionItemClosed() as p:
+            if item := items.get(p.item_id):
+                verb = "was" if item.status == "closed" else "is"
+                return [item.assignee], f"{verb} assigned {quote(item.title)}"
+        case ReportPosted() as p:
+            return [event.actor.user_id], f"reported {quote(p.text)}"
+        case QuestionAnswered() as p:
+            return [event.actor.user_id], f"answered {quote(p.answer)}"
+    return [], ""
+
+
+async def topic_evidence(session: AsyncSession, topics: Sequence[str]) -> dict[str, list[Evidence]]:
+    """For each user, their newest evidence on every topic they have some on (ADR-0015).
+
+    One query per topic, so a common topic cannot hide the others, and three more for the people
+    behind the events found. Names that are not Relay users are ignored.
+    """
+    store = EventStore(session)
+    found = [
+        await store.keyword_search(
+            topic, limit=EVENTS_PER_TOPIC, types=EVIDENCE_TYPES, by_actor=True
+        )
+        for topic in topics
+    ]
+    events = [event for hits in found for event, _ in hits]
+    item_ids = {event_payload_get(e, "item_id") for e in events}
+    decision_ids = {event_payload_get(e, "decision_id") for e in events}
+    items = {
+        row.id: row
+        for row in await session.scalars(
+            select(ActionItemRow).where(ActionItemRow.id.in_(item_ids))
+        )
+    }
+    superseded = set(
+        await session.scalars(
+            select(DecisionRow.id).where(
+                DecisionRow.id.in_(decision_ids), DecisionRow.superseded_by.isnot(None)
+            )
+        )
+    )
+    users = set(await session.scalars(select(UserRow.id)))
+
+    evidence: dict[str, list[Evidence]] = {}
+    for hits in found:
+        newest: dict[str, Evidence] = {}
+        for event, _ in sorted(hits, key=lambda hit: hit[0].ts):
+            people, did = _who_knows(event, items, superseded)
+            for user in users.intersection(people):
+                newest[user] = Evidence(
+                    event.id, event.ts, f"{did} ({event.ts:%Y-%m-%d}, {event.id})"
+                )
+        for user, one in newest.items():
+            evidence.setdefault(user, []).append(one)
+    return evidence
+
+
+def score_contacts(
+    repository: Sequence[Scored],
+    evidence: Mapping[str, Sequence[Evidence]],
+    *,
+    topics: int,
+    requester: str,
+    now: datetime,
+) -> list[Scored]:
+    """Add what team memory shows to the ranking ``score_reviewers`` made from the repository.
+
+    The topics share is the number of topics a person has evidence on, each counting 1 or, when
+    their newest evidence is stale, ``STALE_SHARE``, over the number of topics asked about. Equal
+    scores are ordered by who has the newest evidence. The requester is never a candidate.
+    """
+    ranked = {s.user: s for s in repository}
+    for user, known in evidence.items():
+        base = ranked.get(user, Scored(user, 0.0, ()))
+        share = sum(1.0 if now - e.ts <= FRESH else STALE_SHARE for e in known) / topics
+        ranked[user] = Scored(
+            user=user,
+            score=round(base.score + WEIGHT_TOPICS * share, 3),
+            reasons=(*base.reasons, *dict.fromkeys(e.reason for e in known)),
+            event_ids=tuple(dict.fromkeys(e.event_id for e in known)),
+        )
+    ranked.pop(requester, None)
+
+    def newest(user: str) -> float:
+        return max((e.ts.timestamp() for e in evidence.get(user, ())), default=0.0)
+
+    return sorted(ranked.values(), key=lambda s: (-s.score, -newest(s.user), s.user))
