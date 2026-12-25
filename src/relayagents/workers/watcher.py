@@ -185,20 +185,20 @@ def new_overlaps(
     for number, pr in after.items():
         for path in pr.paths:
             by_path[path].append(number)
+    moved = changed & after.keys()
+    candidates = sorted({p for n in moved for p in after[n].paths if len(by_path[p]) > 1})
+    counted = match_paths(candidates, policy.ignore, [], cpu_seconds=MATCH_CPU_SECONDS)
     shared: dict[tuple[int, int], set[str]] = defaultdict(set)
-    for a in changed & after.keys():
-        for path in after[a].paths:
+    for a in moved:
+        for path in counted.keys() & after[a].paths:
             for b in by_path[path]:
                 if after[a].author.lower() != after[b].author.lower():
                     shared[min(a, b), max(a, b)].add(path)
-    candidates = sorted(set().union(*shared.values()))
-    counted = set(match_paths(candidates, policy.ignore, [], cpu_seconds=MATCH_CPU_SECONDS))
     result = []
-    for (a, b), common in sorted(shared.items()):
-        paths = common & counted
+    for (a, b), paths in sorted(shared.items()):
         known = [paths.intersection(before[n].paths) for n in (a, b) if n in before]
         shared_already = len(known) == 2 and known[0] & known[1]
-        if paths and not shared_already:
+        if not shared_already:
             result.append(
                 OverlapDetected(repo=after[a].repo, first=a, second=b, paths=sorted(paths))
             )

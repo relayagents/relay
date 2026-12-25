@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import tracemalloc
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
@@ -27,7 +28,13 @@ from relayagents.workers import watcher
 from relayagents.workers.digest import post_digest
 from relayagents.workers.main import WorkerSettings
 from relayagents.workers.standup import gather
-from relayagents.workers.watcher import WatchSettings, poll, poll_repository, schedule_polls
+from relayagents.workers.watcher import (
+    WatchSettings,
+    poll,
+    poll_repository,
+    schedule_polls,
+    snapshot,
+)
 
 START = datetime.now(UTC) - timedelta(minutes=1)
 REPO = "org/project"
@@ -527,6 +534,26 @@ async def test_an_invalid_policy_stops_messages_and_nothing_else(services, membe
     async with services.db.session() as session:
         cursor = await session.get(PullCursorRow, REPO)
         assert cursor and cursor.checked_at == minute(5)
+
+
+def test_an_ignored_file_that_every_pull_request_changes_costs_little(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 600 pull requests make 179700 pairs, and pairs kept for an ignored file took 70 MB.
+    after = {n: snapshot(REPO, pull(n, f"user{n}", "uv.lock", f"src/{n}")) for n in range(600)}
+    after[1].paths.append("src/2")
+    policy = parse_policy('[overlap]\nignore = ["uv.lock"]').overlap
+    match = Mock(wraps=watcher.match_paths)
+    monkeypatch.setattr(watcher, "match_paths", match)
+    tracemalloc.start()
+    try:
+        found = watcher.new_overlaps({}, after, set(after), policy)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert [(o.first, o.second, o.paths) for o in found] == [(1, 2, ["src/2"])]
+    assert peak < 2_000_000
+    assert match.call_args.args[0] == ["src/2", "uv.lock"]  # not the files of one pull request
 
 
 async def test_patterns_too_slow_to_match_do_not_stop_the_repository(
