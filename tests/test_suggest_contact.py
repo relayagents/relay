@@ -20,6 +20,7 @@ from relayagents.core.events import (
     ActionItemCreated,
     ActionItemUpdated,
     Actor,
+    AgentMessage,
     DecisionMade,
     Event,
     Payload,
@@ -226,6 +227,129 @@ async def test_a_copied_question_does_not_change_what_someone_answered(
     assert _scores(await _rank(services, "cache")) == [("grace", 1.0)]
 
 
+async def test_an_agents_reply_to_ask_is_an_answer(client: httpx.AsyncClient, team: Team) -> None:
+    # Review of #75: `ask` records the reply as a message, not as question.answered, so the usual
+    # way to answer a question pointed to nobody.
+    async def ask(question: str, thread: str | None = None) -> dict[str, Any]:
+        body = {"user": "grace", "question": question, "thread_id": thread}
+        return await _tool(client, team["ada"]["agent"], "ask", **body)
+
+    async def reply(task: str, state: str, text: str) -> None:
+        r = await client.post(
+            f"/a2a/tasks/{task}",
+            json={"state": state, "message": {"role": "agent", "parts": [{"text": text}]}},
+            headers=auth(team["grace"]["agent"]),
+        )
+        assert r.status_code == 200, r.text
+
+    async def suggested() -> list[dict[str, Any]]:
+        body = {"kind": "contact", "topics": ["ingest queue"]}
+        out = await _tool(client, team["linus"]["agent"], "suggest", **body)
+        return out["candidates"]
+
+    asked = await ask("How is the ingest queue run?")
+    other = await ask("Who has the badge?", asked["thread_id"])
+    await reply(asked["task_id"], "working", "Looking")
+    await reply(asked["task_id"], "input_required", "Which one?")
+    await reply(other["task_id"], "completed", "I do")
+    assert await suggested() == []
+    await reply(asked["task_id"], "completed", "With arq")
+    (grace,) = await suggested()
+    assert (grace["user"], grace["score"]) == ("grace", 1.0)
+    said = 'answered "How is the ingest queue run?" with "With arq" ('
+    assert len(grace["reasons"]) == 1 and grace["reasons"][0].startswith(said)
+    (made,) = [
+        e
+        for e in await _events(client, team["ada"]["human"], "suggestion.made")
+        if e["payload"]["candidates"]
+    ]
+    cited = made["payload"]["candidates"][0]["event_ids"]
+    messages = await _events(client, team["ada"]["human"], "agent.message")
+    questions = await _events(client, team["ada"]["human"], "question.opened")
+    assert cited == [
+        *(e["id"] for e in questions if "ingest" in e["payload"]["text"]),
+        *(e["id"] for e in messages if e["payload"]["text"] == "With arq"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"task_id": "task_2"},  # a reply to something else in the same conversation
+        {"role": "user"},  # a message, not a reply
+        {"state": "failed"},
+        {"text": ""},
+        {"by": "linus.claude-code"},  # not the agent that was asked
+        {"thread": "thr_2"},
+        {"sent_text": "Hello"},  # the question was never sent as a message
+        {"sent_by": "linus.claude-code"},
+        {"sent_thread": "thr_2"},
+        {"sent_role": "agent"},
+    ],
+)
+async def test_other_messages_are_not_answers(
+    services: Services, team: Team, change: dict[str, str]
+) -> None:
+    async def message(by: str, to: str, thread: str, **fields: Any) -> None:
+        payload = AgentMessage(from_agent=by, to_agent=to, **fields)
+        event = Event.new(payload, actor=Actor.agent(by), source="a2a", thread_id=thread)
+        async with services.db.session() as session:
+            await EventStore(session).append(event)
+            await session.commit()
+
+    async def talk(who: str, change: dict[str, str]) -> None:
+        text = f"How is the ingest queue run, {who}?"
+        thread = f"thr_{who}"
+        question = QuestionOpened(question_id=f"q_{who}", text=text, asked_of=who)
+        asker, agent = "ada.claude-code", f"{who}.claude-code"
+        event = Event.new(question, actor=Actor.agent(asker), source="a2a", thread_id=thread)
+        async with services.db.session() as session:
+            await EventStore(session).append(event)
+            await session.commit()
+        await message(
+            change.get("sent_by", asker),
+            agent,
+            change.get("sent_thread", thread),
+            task_id=f"task_{who}",
+            text=change.get("sent_text", text),
+            role=change.get("sent_role", "user"),
+        )
+        reply: dict[str, Any] = {"task_id": f"task_{who}", "role": "agent", "state": "completed"}
+        reply["text"] = "arq"
+        reply |= {field: value for field, value in change.items() if field in reply}
+        await message(change.get("by", agent), asker, change.get("thread", thread), **reply)
+
+    await talk("grace", change)
+    assert await _rank(services, "ingest queue") == []
+    await talk("linus", {})
+    assert _scores(await _rank(services, "ingest queue")) == [("linus", 1.0)]
+
+
+async def test_a_second_decision_under_the_same_id_is_nobodys(
+    services: Services, team: Team
+) -> None:
+    # Review of #75: Relay keeps the first decision with an id, so the second was never recorded.
+    first = DecisionMade(decision_id="d", statement="Keep uploads", decided_by=["grace"])
+    await _log(services, first, GRACE)
+    copy = DecisionMade(decision_id="d", statement="Drop the cache", decided_by=["linus"])
+    await _log(services, copy, LINUS)
+    assert await _rank(services, "cache") == []
+    assert _scores(await _rank(services, "uploads")) == [("grace", 1.0)]
+
+
+async def test_answers_on_one_topic_do_not_hide_those_on_another(
+    services: Services, team: Team, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(suggestions, "EVENTS_PER_TOPIC", 3)
+    for name, text in (("badge", "Who runs the badge printer?"), ("queue", "Which ingest queue?")):
+        await _log(services, QuestionOpened(question_id=name, text=text), Actor.human("ada"))
+    await _log(services, QuestionAnswered(question_id="badge", answer="Me"), GRACE)
+    for n in range(9):
+        await _log(services, QuestionAnswered(question_id="queue", answer=f"no {n}"), GRACE)
+    ranked = await _rank(services, "ingest queue", "badge printer")
+    assert _scores(ranked) == [("grace", 1.0)]
+
+
 async def test_a_flood_of_answers_hides_nobody(
     services: Services, team: Team, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -377,7 +501,8 @@ async def test_the_number_of_queries_does_not_grow_with_the_log(
     engine = services.db.engine.sync_engine
     listen(engine, "before_cursor_execute", lambda *args: sent.append(args[2]))
     await _rank(services, "ingest queue", "speaker labels")
-    assert len([sql for sql in sent if sql.startswith("SELECT")]) == 7  # two topics and five more
+    # One for each topic, two for the answers on the topic that has questions, and four more.
+    assert len([sql for sql in sent if sql.startswith("SELECT")]) == 8
 
 
 # ---- topics as search text ------------------------------------------------------------------

@@ -12,9 +12,11 @@ from collections import Counter
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import ColumnElement, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from relayagents.core.codeowners import OwnerRule, matches
 from relayagents.core.events import (
@@ -217,7 +219,7 @@ def score_reviewers(
 def _evidence(
     event: Event,
     items: Mapping[str, ActionItemRow],
-    superseded: set[str],
+    decisions: Mapping[str, DecisionRow],  # by the event that made each
     answers: Mapping[str, Sequence[Event]],
 ) -> Iterator[tuple[str | None, Evidence]]:
     """The people a matching event points to, each with what the reason says and cites."""
@@ -231,11 +233,12 @@ def _evidence(
 
     author = event.actor.user_id
     match event.payload:
-        case DecisionMade() as p if author in p.decided_by:
+        case DecisionMade() as p if author in p.decided_by and event.id in decisions:
             # Only the publisher's own name counts: anyone could have named a teammate. Relay itself
-            # publishes a meeting's decision, so that one is nobody's (ADR-0013). Someone whose
-            # decision was replaced still knows why it was made.
-            ending = ", since superseded" if p.decision_id in superseded else ""
+            # publishes a meeting's decision, so that one is nobody's (ADR-0013). A second decision
+            # under one id was never recorded. Someone whose decision was replaced still knows why
+            # it was made.
+            ending = ", since superseded" if decisions[event.id].superseded_by else ""
             yield author, cite(f"decided {quote(p.statement)}{ending}", event.id, event.ts)
         case ActionItemCreated() | ActionItemUpdated() | ActionItemClosed() as p:
             item = items.get(p.item_id)
@@ -253,50 +256,83 @@ def _evidence(
             yield author, cite(f"answered {quote(p.answer)}", event.id, event.ts)
         case QuestionOpened() as p:  # points to whoever answered it, not to who asked
             for answer in answers.get(event.id, ()):
-                assert isinstance(answer.payload, QuestionAnswered)
-                did = f"answered {quote(p.text)} with {quote(answer.payload.answer)}"
+                said = event_payload_get(answer, "answer") or event_payload_get(answer, "text")
+                did = f"answered {quote(p.text)} with {quote(said)}"
                 yield answer.actor.user_id, cite(did, answer.id, answer.ts)
 
 
-async def _answers(
-    session: AsyncSession, question_ids: set[str], *, limit: int
-) -> dict[str, list[Event]]:
-    """The answers to these questions, by the id of the event that asked.
-
-    Only the first event with a question's id asked it. A later copy, with other words, would make
-    people seem to have answered something else. Everyone's newest answer comes before anyone's
-    second, so the limit hides nobody behind a flood of answers.
-    """
+async def _asked(session: AsyncSession, question_ids: set[str]) -> dict[str, str]:
+    """The event that asked each question. Only the first with a question's id did: a later copy,
+    with other words, would make people seem to have answered something else."""
     question_id = EventRow.payload["question_id"].as_string()
     first = (
         select(func.min(EventRow.seq))
         .where(EventRow.type == "question.opened", question_id.in_(question_ids))
         .group_by(question_id)
     )
-    asked = {
-        row.payload["question_id"]: row.id
-        for row in await session.scalars(select(EventRow).where(EventRow.seq.in_(first)))
-    }
-    given = await session.scalars(
-        select(EventRow)
-        .where(EventRow.type == "question.answered", question_id.in_(asked))
-        .order_by(
-            func.row_number().over(partition_by=EventRow.actor_id, order_by=EventRow.seq.desc()),
-            EventRow.seq.desc(),
+    rows = await session.execute(select(question_id, EventRow.id).where(EventRow.seq.in_(first)))
+    return {question: event_id for question, event_id in rows}
+
+
+async def _answers(session: AsyncSession, asked: Mapping[str, str]) -> dict[str, list[Event]]:
+    """The answers to these questions, by the id of the event that asked.
+
+    An answer is a ``question.answered``, or the reply with which the agent that ``ask`` sent the
+    question to completed its task. Everyone's newest comes before anyone's second, so the limits
+    hide nobody behind a flood of answers.
+    """
+
+    def newest_of_each(row: type[EventRow]) -> tuple[ColumnElement[Any], ...]:
+        rank = func.row_number().over(partition_by=row.actor_id, order_by=row.seq.desc())
+        return rank, row.seq.desc()
+
+    def field(row: type[EventRow], name: str) -> ColumnElement[str]:
+        return row.payload[name].as_string()
+
+    if not asked:
+        return {}
+    question, sent, reply = aliased(EventRow), aliased(EventRow), aliased(EventRow)
+    published = await session.scalars(
+        select(reply)
+        .where(reply.type == "question.answered", field(reply, "question_id").in_(asked))
+        .order_by(*newest_of_each(reply))
+        .limit(EVENTS_PER_TOPIC)
+    )
+    # `ask` writes the question twice: as question.opened, and as the message that opens the task.
+    replied = await session.execute(
+        select(question.id, reply)
+        .where(
+            question.id.in_(asked.values()),
+            sent.type == "agent.message",
+            sent.thread_id == question.thread_id,
+            sent.actor_id == question.actor_id,
+            field(sent, "role") == "user",
+            field(sent, "text") == field(question, "text"),
+            reply.type == "agent.message",
+            reply.thread_id == question.thread_id,
+            reply.actor_id == field(sent, "to_agent"),
+            field(reply, "task_id") == field(sent, "task_id"),
+            field(reply, "role") == "agent",
+            field(reply, "state") == "completed",
+            field(reply, "text") != "",
         )
-        .limit(limit)
+        .order_by(*newest_of_each(reply))
+        .limit(EVENTS_PER_TOPIC)
     )
     answers: dict[str, list[Event]] = {}
-    for row in given:
+    for row in published:
         answers.setdefault(asked[row.payload["question_id"]], []).append(row_to_event(row))
+    for question_event, row in replied:
+        answers.setdefault(question_event, []).append(row_to_event(row))
     return answers
 
 
 async def topic_evidence(session: AsyncSession, topics: Sequence[str]) -> dict[str, list[Evidence]]:
     """For each user, their newest evidence on every topic they have some on (ADR-0015).
 
-    One query per topic, so a common topic cannot hide the others, and five more for the people
-    behind the events found. Names that are not Relay users are ignored.
+    Each topic has its own queries, one for the events and two for the answers to the questions
+    among them, so a common topic cannot hide the others. Four more find the people behind the
+    events. Names that are not Relay users are ignored.
     """
     store = EventStore(session)
     found = [
@@ -315,22 +351,23 @@ async def topic_evidence(session: AsyncSession, topics: Sequence[str]) -> dict[s
             select(ActionItemRow).where(ActionItemRow.id.in_(item_ids))
         )
     }
-    superseded = set(
-        await session.scalars(
-            select(DecisionRow.id).where(
-                DecisionRow.id.in_(decision_ids), DecisionRow.superseded_by.isnot(None)
-            )
+    decisions = {
+        row.source_event_id: row
+        for row in await session.scalars(
+            select(DecisionRow).where(DecisionRow.id.in_(decision_ids))
         )
-    )
-    answers = await _answers(session, question_ids, limit=EVENTS_PER_TOPIC * len(topics))
+    }
+    asked = await _asked(session, question_ids)
     users = set(await session.scalars(select(UserRow.id)))
 
     evidence: dict[str, list[Evidence]] = {}
     for hits in found:
+        ids = {event.id for event, _ in hits}
+        answers = await _answers(session, {q: e for q, e in asked.items() if e in ids})
         known = [
             (user, one)
             for event, _ in hits
-            for user, one in _evidence(event, items, superseded, answers)
+            for user, one in _evidence(event, items, decisions, answers)
             if user in users
         ]
         newest = dict(sorted(known, key=lambda pair: (pair[1].ts, pair[1].reason)))

@@ -128,7 +128,8 @@ These events count as evidence, each for a person Relay knows:
 | `decision.made` | whoever published it, if they named themselves in `decided_by`; nobody for a meeting's decision, which is the team's |
 | `action_item.created`, `.updated`, `.closed` | whoever the item is assigned to now, dated by the item's last change |
 | `report.posted` | the person who wrote it, also when their agent did |
-| `question.answered`, or the `question.opened` it answers | the person who answered, also when their agent did |
+| `question.answered` | the person who answered, also when their agent did |
+| `question.opened` | everyone who answered it, also with their agent's final reply to `ask` |
 
 ```
 topics = (topics with evidence from the last 90 days + ½ × topics with only older evidence)
