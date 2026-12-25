@@ -11,7 +11,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 
@@ -26,7 +26,7 @@ from relayagents.core.events import (
     Provenance,
     ReportPosted,
 )
-from relayagents.core.models import EMBEDDING_DIM, ActionItemRow, ApprovalRow
+from relayagents.core.models import ActionItemRow, ApprovalRow, EventRow
 from relayagents.core.store import EventStore
 
 
@@ -158,7 +158,7 @@ async def test_two_approval_resolvers_have_one_winner(postgres: Database) -> Non
 
 async def test_pgvector_cosine_ranking_and_backlog(postgres: Database) -> None:
     def vector(x: float, y: float) -> list[float]:
-        return [x, y] + [0.0] * (EMBEDDING_DIM - 2)
+        return [x, y] + [0.0] * (1536 - 2)  # the width the migrations create
 
     events = [
         Event.new(ReportPosted(text=label), actor=Actor.human("ada"), source="cli")
@@ -172,7 +172,8 @@ async def test_pgvector_cosine_ranking_and_backlog(postgres: Database) -> None:
         await session.commit()
     async with postgres.session() as session:
         store = EventStore(session)
-        assert await store.unembedded(["report.posted"]) == events[2:]
+        backlog = await session.scalars(select(EventRow.id).where(EventRow.embedding.is_(None)))
+        assert backlog.all() == [events[2].id]
         hits = await store.vector_search(vector(1, 0))
         assert [event for event, _ in hits] == [events[1], events[0]]
         assert [score for _, score in hits] == pytest.approx([1.0, 0.6])
