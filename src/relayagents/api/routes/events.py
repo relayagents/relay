@@ -76,7 +76,9 @@ async def append_event(
         if isinstance(event.payload, ActionItemUpdated | ActionItemClosed):
             # locked, so a concurrent reassignment cannot land between this check and the change
             item = await session.get(ActionItemRow, event.payload.item_id, with_for_update=True)
-            owner = await item_owner(session, item) if item is not None else None
+            if item is None:
+                raise HTTPException(404, f"no such action item: {event.payload.item_id}")
+            owner = await item_owner(session, item)
             if not may_change_item(owner, principal.user_id):
                 raise HTTPException(
                     403,

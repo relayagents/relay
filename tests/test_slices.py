@@ -132,6 +132,7 @@ async def test_standup_only_counts_completed_items_as_done(
     client: httpx.AsyncClient, team, resolution: str
 ) -> None:  # type: ignore[no-untyped-def]
     headers = auth(team["grace"]["agent"])
+    await create_item(client, team["ada"]["human"], "item_closed", "grace", "Cache work")
     response = await client.post(
         "/v1/events",
         json={

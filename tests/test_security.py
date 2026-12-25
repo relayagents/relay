@@ -5,9 +5,11 @@ from __future__ import annotations
 import httpx
 import pytest
 
+from relayagents.api.a2a_broker import broker
 from relayagents.api.auth import DEFAULT_SCOPES, mint_token
 from relayagents.api.routes.users import AddUserIn, approve_device, create_user_with_tokens
-from relayagents.core.events import Actor
+from relayagents.core.events import Actor, Event, QuestionOpened
+from relayagents.core.store import EventStore
 from relayagents.tools.rest import TOOLS_PREFIX
 from relayagents.tools.runtime import redact
 from tests.conftest import FIXTURES, auth
@@ -672,9 +674,6 @@ async def test_published_questions_do_not_make_you_a_participant(
 ) -> None:  # type: ignore[no-untyped-def]
     # Review of #31: question.opened is publishable on POST /v1/events with any thread_id, so
     # counting it would let linus join ada and grace's thread, or name anyone as asked_of.
-    from relayagents.core.events import Actor, Event, QuestionOpened
-    from relayagents.core.store import EventStore
-
     thread = (await _ask(client, team["ada"]["agent"], "grace")).json()["thread_id"]
     r = await client.post(
         "/v1/events",
@@ -700,3 +699,37 @@ async def test_published_questions_do_not_make_you_a_participant(
         await session.commit()
     r = await _ask(client, team["grace"]["agent"], "ada", "mtg_q")
     assert r.status_code == 400, r.text
+
+
+@pytest.mark.parametrize("change", ["updated", "closed"])
+async def test_a_change_to_an_item_that_does_not_exist_is_refused(
+    client: httpx.AsyncClient, team, change: str
+) -> None:  # type: ignore[no-untyped-def]
+    # Review of #59: nobody owned the missing item, so the change was allowed. If someone created
+    # and took the item before the change was applied, it landed on their item.
+    r = await client.post(
+        "/v1/events",
+        json={"payload": {"type": f"action_item.{change}", "item_id": "item_not_yet"}},
+        headers=auth(team["linus"]["agent"]),
+    )
+    assert (r.status_code, r.json()["detail"]) == (404, "no such action item: item_not_yet")
+
+
+async def test_published_questions_cannot_crowd_out_a_threads_participants(
+    services, team, monkeypatch: pytest.MonkeyPatch
+) -> None:  # type: ignore[no-untyped-def]
+    # Review of #59: published questions count for nothing here, but they used up the limit on how
+    # many events are read, so people who joined after enough of them were locked out.
+    monkeypatch.setattr(broker, "MAX_THREAD_EVENTS", 3)
+    async with services.db.session() as session:
+        store = EventStore(session)
+        for n in range(3):
+            forged = QuestionOpened(question_id=f"q_{n}", text="noise", asked_of="linus")
+            await store.append(
+                Event.new(forged, actor=Actor.human("linus"), source="api", thread_id="thr_1")
+            )
+        asked = QuestionOpened(question_id="q_real", text="which queue?", asked_of="grace")
+        await store.append(
+            Event.new(asked, actor=Actor.human("ada"), source="a2a", thread_id="thr_1")
+        )
+        assert await broker.thread_participants(session, "thr_1") == {"ada", "grace"}

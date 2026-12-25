@@ -155,6 +155,7 @@ class EventStore:
         since: datetime | None = None,
         until: datetime | None = None,
         types: Sequence[str] | None = None,
+        source: str | None = None,
         thread_id: str | None = None,
         actor_id: str | None = None,
         user_id: str | None = None,
@@ -170,6 +171,8 @@ class EventStore:
             stmt = stmt.where(EventRow.ts < until)
         if types:
             stmt = stmt.where(EventRow.type.in_(list(types)))
+        if source:
+            stmt = stmt.where(EventRow.source == source)
         if thread_id:
             stmt = stmt.where(EventRow.thread_id == thread_id)
         if actor_id:

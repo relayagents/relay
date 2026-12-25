@@ -35,6 +35,8 @@ from relayagents.core.models import A2ATaskRow, AgentRow
 from relayagents.core.projections import apply as project
 from relayagents.core.store import EventStore
 
+MAX_THREAD_EVENTS = 100_000
+
 
 class BrokerError(Exception):
     pass
@@ -53,12 +55,13 @@ async def thread_participants(session: AsyncSession, thread_id: str) -> set[str]
     ``meeting``) would turn a meeting into a conversation.
     """
     found = await EventStore(session).query(
-        thread_id=thread_id, types=["agent.message", "question.opened"], limit=100_000
+        thread_id=thread_id,
+        types=["agent.message", "question.opened"],
+        source="a2a",  # in the query, so that other events cannot use up the limit
+        limit=MAX_THREAD_EVENTS,
     )
     users: set[str] = set()
     for ev in found:
-        if ev.source != "a2a":
-            continue
         if ev.actor.kind != "system":
             users.add(ev.actor.user_id)
         p = ev.payload
