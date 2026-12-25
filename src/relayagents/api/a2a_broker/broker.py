@@ -191,7 +191,8 @@ async def send_message(
     message.task_id = task_id
     message.context_id = context_id
     message.role = "user"  # whoever sends *to* an agent is the "user" side of that task
-    row = await session.get(A2ATaskRow, task_id)
+    # Locked, so the recipient cannot finish the task between this read and the change.
+    row = await session.get(A2ATaskRow, task_id, with_for_update=True)
     if row is not None:
         # Continuing an existing task: only its original sender (or that sender's human/agents)
         # may append, and only through the agent it was addressed to.

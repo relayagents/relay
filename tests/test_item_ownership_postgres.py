@@ -14,6 +14,8 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from relayagents.api.a2a_broker.broker import update_task
+from relayagents.api.a2a_broker.types import Message, Part
+from relayagents.api.routes.events import _authorize
 from relayagents.core.config import Settings
 from relayagents.core.db import Database
 from relayagents.core.events import (
@@ -22,8 +24,10 @@ from relayagents.core.events import (
     Actor,
     DecisionMade,
     Event,
+    Payload,
+    QuestionOpened,
 )
-from relayagents.core.models import ActionItemRow
+from relayagents.core.models import A2ATaskRow, ActionItemRow
 from relayagents.core.projections import apply, rebuild
 from relayagents.core.store import EventStore
 from relayagents.tools.rest import TOOLS_PREFIX
@@ -180,6 +184,71 @@ async def test_a_task_that_is_canceled_meanwhile_cannot_be_completed(
         await cancel.commit()
         r = await complete
     assert r.status_code == 400 and "already canceled" in r.json()["detail"], r.text
+
+
+async def test_a_task_continued_while_its_recipient_finishes_it_is_open_again(
+    client: httpx.AsyncClient, services, team
+) -> None:  # type: ignore[no-untyped-def]
+    # Review of #74: the sender read the task before the recipient finished it. The new message
+    # then replaced the recipient's in the history, on a task nobody could work any more.
+    url, ada = "/a2a/agents/grace.claude-code", auth(team["ada"]["agent"])
+
+    def send(text: str, **task: str) -> dict[str, object]:
+        message = {"parts": [{"text": text}], **task}
+        return {"method": "message/send", "params": {"message": message}}
+
+    r = await client.post(url, json=send("deploy?"), headers=ada)
+    task_id = r.json()["result"]["id"]
+    async with services.db.session() as finish, services.db.session() as watch:
+        await update_task(
+            finish,
+            agent_actor=Actor.agent("grace.claude-code"),
+            task_id=task_id,
+            state="completed",
+            message=Message(role="agent", parts=[Part(text="deployed")]),
+        )
+        more = asyncio.create_task(
+            client.post(url, json=send("and tag it?", taskId=task_id), headers=ada)
+        )
+        await _blocked(watch)
+        await finish.commit()
+        task = (await more).json()["result"]
+    async with services.db.session() as session:
+        stored = await session.get(A2ATaskRow, task_id)
+        assert stored is not None and stored.state == "submitted"
+    said = [part["text"] for message in task["history"] for part in message["parts"]]
+    assert said == ["deploy?", "deployed", "and tag it?"]
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        ActionItemCreated(item_id="item_same", title="Split the queue"),
+        DecisionMade(decision_id="dec_same", statement="One queue"),
+        QuestionOpened(question_id="q_same", text="Which queue?"),
+    ],
+    ids=lambda payload: payload.type,
+)
+async def test_a_new_id_is_held_from_the_check_until_the_event_is_written(
+    client: httpx.AsyncClient, services, team, payload: Payload
+) -> None:  # type: ignore[no-untyped-def]
+    # Review of #74: two requests could both find an id free, and then both write it to the log.
+    event = Event.new(payload, actor=Actor.human("ada"), source="api")
+    async with services.db.session() as first, services.db.session() as watch:
+        await _authorize(first, event, "ada")
+        second = asyncio.create_task(
+            client.post(
+                "/v1/events",
+                json={"payload": payload.model_dump(mode="json")},
+                headers=auth(team["linus"]["agent"]),
+            )
+        )
+        await _blocked(watch)
+        await EventStore(first).append(event)
+        await apply(first, event)
+        await first.commit()
+        r = await second
+    assert r.status_code == 409 and "already exists" in r.json()["detail"], r.text
 
 
 async def test_a_replay_does_not_leave_items_unowned_meanwhile(

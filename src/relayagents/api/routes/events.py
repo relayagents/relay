@@ -6,7 +6,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import AfterValidator, BaseModel
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -92,7 +92,7 @@ async def _authorize(session: AsyncSession, event: Event, user_id: str) -> None:
             raise HTTPException(403, "publish an action item for yourself, or leave it unassigned")
         if p.meeting_id is not None:
             raise HTTPException(403, "only extraction may set an item's meeting_id")
-        _check_new_id(p.item_id, "item_")
+        await _claim_new_id(session, p.item_id, "item_")
         if await session.get(ActionItemRow, p.item_id) is not None:
             raise HTTPException(409, f"action item {p.item_id} already exists")
     elif isinstance(p, DecisionMade):
@@ -100,11 +100,11 @@ async def _authorize(session: AsyncSession, event: Event, user_id: str) -> None:
             raise HTTPException(403, "only extraction may supersede a decision (ADR-0005)")
         if set(p.decided_by) - {user_id}:
             raise HTTPException(403, "decided_by may name only you; leave it empty otherwise")
-        _check_new_id(p.decision_id, "dec_")
+        await _claim_new_id(session, p.decision_id, "dec_")
         if await session.get(DecisionRow, p.decision_id) is not None:
             raise HTTPException(409, f"decision {p.decision_id} already exists")
     elif isinstance(p, QuestionOpened):
-        _check_new_id(p.question_id, "q_")
+        await _claim_new_id(session, p.question_id, "q_")
         if await EventStore(session).question(p.question_id) is not None:
             raise HTTPException(409, f"question {p.question_id} already exists")
     elif isinstance(p, QuestionAnswered):
@@ -130,7 +130,7 @@ async def _authorize(session: AsyncSession, event: Event, user_id: str) -> None:
         raise HTTPException(403, f"thread {thread!r} is not yours to file under")
 
 
-def _check_new_id(new_id: str, prefix: str) -> None:
+async def _claim_new_id(session: AsyncSession, new_id: str, prefix: str) -> None:
     """Hold a caller's new id to the prefix Relay's own have, so it cannot pass for something else.
 
     An item id is also a thread id: one named ``tokens:ada`` would open that thread. And ``recall``
@@ -138,6 +138,10 @@ def _check_new_id(new_id: str, prefix: str) -> None:
     """
     if not new_id.startswith(prefix):
         raise HTTPException(422, f"id {new_id!r} must start with {prefix!r}, like Relay's own")
+    if session.get_bind().dialect.name == "postgresql":
+        # Until this commits, another request with the same id waits here, before its own check
+        # whether the id is taken. SQLite has no such lock; it is only for tests.
+        await session.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(new_id, 0))))
 
 
 async def _takes_part(session: AsyncSession, thread_id: str | None, user_id: str) -> bool:
@@ -195,7 +199,8 @@ async def append_event(
             await project(session, event)
             await session.commit()
         except IntegrityError as exc:
-            # Another request took the new id after the check above. Nothing was committed.
+            # Extraction, which takes no lock, used the new id after the check above. Nothing was
+            # committed.
             raise HTTPException(409, "that id already exists") from exc
     await index_later(services, [event])
     return event
