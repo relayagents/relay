@@ -227,9 +227,22 @@ async def embed_backlog(ctx: dict[str, Any]) -> int:
     from relayagents.connectors.memory import INDEXED_TYPES
     from relayagents.connectors.memory.embeddings import embed_events
 
+    # Share progress across cron workers. A rejected page must not monopolize every tick.
+    # Losing this hint only restarts the scan. The database decides what still needs work.
+    redis = ctx.get("redis")
+    key = "relay:embed_backlog:before_seq"
+    raw = await redis.get(key) if redis is not None else None
     async with services.db.session() as session:
-        events = await EventStore(session).unembedded(sorted(INDEXED_TYPES))
-    return await embed_events(services.db, services.embedder, events) if events else 0
+        events, cursor = await EventStore(session).unembedded_page(
+            sorted(INDEXED_TYPES), before_seq=int(raw) if raw is not None else None
+        )
+    count = await embed_events(services.db, services.embedder, events) if events else 0
+    if redis is not None:
+        if cursor is not None:
+            await redis.set(key, cursor, ex=86400)
+        elif raw is not None:
+            await redis.delete(key)
+    return count
 
 
 async def scheduled_standups(ctx: dict[str, Any]) -> list[str]:
