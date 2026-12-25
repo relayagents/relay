@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from relayagents.core.events import (
@@ -84,6 +84,11 @@ async def apply(session: AsyncSession, event: Event) -> None:
 
 
 async def rebuild(session: AsyncSession, store: EventStore) -> int:
+    if session.get_bind().dialect.name == "postgresql":
+        # Changes to an item lock its row and check its owner. Make them wait for the whole rebuild:
+        # a row deleted here would otherwise look like an item that belongs to nobody. Plain reads
+        # go on.
+        await session.execute(text("LOCK TABLE action_items IN EXCLUSIVE MODE"))
     await session.execute(delete(ActionItemRow))
     await session.execute(delete(DecisionRow))
     n = 0

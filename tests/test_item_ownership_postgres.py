@@ -11,13 +11,14 @@ import httpx
 import pytest
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from relayagents.core.config import Settings
 from relayagents.core.db import Database
 from relayagents.core.events import ActionItemUpdated, Actor, Event
 from relayagents.core.models import ActionItemRow
-from relayagents.core.projections import apply
+from relayagents.core.projections import apply, rebuild
+from relayagents.core.store import EventStore
 from relayagents.tools.rest import TOOLS_PREFIX
 from tests.conftest import auth, create_item
 
@@ -40,6 +41,18 @@ async def settings(settings: Settings) -> AsyncIterator[Settings]:
         yield settings.model_copy(update={"database_url": url})
         await conn.execute(text(f"DROP DATABASE {name} WITH (FORCE)"))
     await admin.dispose()
+
+
+async def _blocked(session: AsyncSession) -> None:
+    """Return once another connection to this database is waiting for a lock."""
+    waiting = text(
+        "SELECT count(*) FROM pg_stat_activity"
+        " WHERE datname = current_database() AND wait_event_type = 'Lock'"
+    )
+    async with asyncio.timeout(10):
+        while not await session.scalar(waiting):
+            await session.rollback()  # pg_stat_activity is cached for the length of a transaction
+            await asyncio.sleep(0.02)
 
 
 @pytest.mark.parametrize("path", ["report", "events"])
@@ -71,16 +84,30 @@ async def test_a_closure_that_races_a_reassignment_is_refused(
         close = asyncio.create_task(
             client.post(url, json=body, headers=auth(team["grace"]["agent"]))
         )
-        waiting = text(
-            "SELECT count(*) FROM pg_stat_activity"
-            " WHERE datname = current_database() AND wait_event_type = 'Lock'"
-        )
-        async with asyncio.timeout(10):
-            while not await watch.scalar(waiting):
-                await asyncio.sleep(0.02)
+        await _blocked(watch)
         await handoff.commit()
         r = await close
     assert r.status_code in (400, 403) and "assigned to linus" in r.json()["detail"], r.text
     async with services.db.session() as session:
         item = await session.get(ActionItemRow, "item_race")
         assert item is not None and (item.assignee, item.status) == ("linus", "open")
+
+
+async def test_a_replay_does_not_leave_items_unowned_meanwhile(
+    client: httpx.AsyncClient, services, team
+) -> None:  # type: ignore[no-untyped-def]
+    # `relay replay` deletes and re-inserts every item in one transaction. A change that waited on
+    # the deleted row found nothing, took the item for nobody's, and applied to the new row.
+    await create_item(client, team["ada"]["human"], "item_replay", "grace")
+    async with services.db.session() as replay, services.db.session() as watch:
+        await rebuild(replay, EventStore(replay))
+        payload = {"type": "action_item.updated", "item_id": "item_replay", "assignee": "linus"}
+        take = asyncio.create_task(
+            client.post(
+                "/v1/events", json={"payload": payload}, headers=auth(team["linus"]["agent"])
+            )
+        )
+        await _blocked(watch)
+        await replay.commit()
+        r = await take
+    assert r.status_code == 403 and "assigned to grace" in r.json()["detail"], r.text
