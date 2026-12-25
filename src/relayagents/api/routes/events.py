@@ -6,12 +6,14 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import AfterValidator, BaseModel
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from relayagents.api.auth import events_read_principal, events_write_principal, get_services
 from relayagents.core.events import (
     EVENT_TYPES,
     ActionItemClosed,
+    ActionItemCreated,
     ActionItemUpdated,
     Event,
     ReportPosted,
@@ -60,6 +62,11 @@ async def _authorize(session: AsyncSession, event: Event, user_id: str) -> None:
             raise HTTPException(
                 403, f"action item {item.id} is assigned to {owner}; only they can change it"
             )
+    elif isinstance(p, ActionItemCreated):
+        if p.assignee not in (None, user_id):
+            raise HTTPException(403, "publish an action item for yourself, or leave it unassigned")
+        if await session.get(ActionItemRow, p.item_id) is not None:
+            raise HTTPException(409, f"action item {p.item_id} already exists")
 
 
 class AppendIn(BaseModel):
@@ -102,9 +109,13 @@ async def append_event(
         raise HTTPException(422, str(exc)) from exc
     async with services.db.session() as session:
         await _authorize(session, event, principal.user_id)
-        await EventStore(session).append(event)
-        await project(session, event)
-        await session.commit()
+        try:
+            await EventStore(session).append(event)
+            await project(session, event)
+            await session.commit()
+        except IntegrityError as exc:
+            # Another request took the new id after the check above. Nothing was committed.
+            raise HTTPException(409, "that id already exists") from exc
     await index_later(services, [event])
     return event
 

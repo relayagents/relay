@@ -37,6 +37,8 @@ Rules that keep an agent from escalating to its human:
   cannot take one back:
   - A report on an item, or a change to one, must name an item that exists (404). A report about no
     item is fine.
+  - A new item is for the caller or for nobody yet (403), under an id not in use (409). Only
+    extraction assigns new work to a teammate.
 - `ask` and a new A2A `message/send` can name an existing thread only when the caller takes part in
   that conversation: they or their agents spoke in it, it was addressed to them, or it is about an
   item assigned to them.

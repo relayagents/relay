@@ -61,20 +61,8 @@ async def test_standup_draft_cites_events_and_asks_instead_of_asserting(
     client: httpx.AsyncClient, team, services
 ) -> None:  # type: ignore[no-untyped-def]
     agent, human = team["grace"]["agent"], team["grace"]["human"]
-    await client.post(
-        "/v1/events",
-        json={
-            "payload": {
-                "type": "action_item.created",
-                "item_id": "item_9",
-                "title": "Write the eval doc",
-                "assignee": "grace",
-            },
-            "source": "api",
-        },
-        headers=auth(team["ada"]["human"]),
-    )
-    await create_item(client, team["ada"]["human"], "item_1", "grace", "Migrate the cache")
+    await create_item(services, "item_9", "grace", "Write the eval doc")
+    await create_item(services, "item_1", "grace", "Migrate the cache")
     await client.post(
         f"{TOOLS_PREFIX}/report",
         json={"text": "cache migration merged", "item_id": "item_1"},
@@ -116,7 +104,7 @@ async def test_digest_quiet_and_busy(services, team, client: httpx.AsyncClient) 
     ev = await post_digest(services)
     assert ev.payload.quiet is True  # type: ignore[attr-defined]
     assert services.chat.posts[-1]["text"].endswith("no update.")
-    await create_item(client, team["ada"]["human"], "item_1", "grace", "Ship the cache")
+    await create_item(services, "item_1", "grace", "Ship the cache")
     await client.post(
         f"{TOOLS_PREFIX}/report",
         json={"text": "shipped the cache", "item_id": "item_1", "close_item": True},
@@ -129,10 +117,10 @@ async def test_digest_quiet_and_busy(services, team, client: httpx.AsyncClient) 
 
 @pytest.mark.parametrize("resolution", ["done", "wont_do", "duplicate"])
 async def test_standup_only_counts_completed_items_as_done(
-    client: httpx.AsyncClient, team, resolution: str
+    client: httpx.AsyncClient, services, team, resolution: str
 ) -> None:  # type: ignore[no-untyped-def]
     headers = auth(team["grace"]["agent"])
-    await create_item(client, team["ada"]["human"], "item_closed", "grace", "Cache work")
+    await create_item(services, "item_closed", "grace", "Cache work")
     response = await client.post(
         "/v1/events",
         json={
@@ -208,10 +196,10 @@ def test_workspace_mcp_is_off_unless_configured(settings) -> None:  # type: igno
 
 
 async def test_standup_lists_a_report_that_closed_its_item_only_as_done(
-    client: httpx.AsyncClient, team
+    client: httpx.AsyncClient, services, team
 ) -> None:  # type: ignore[no-untyped-def]
     # First compose boot: `report --close-item` put the same line under Done and under Doing.
-    await create_item(client, team["ada"]["human"], "item_c", "grace", "Ship the cache")
+    await create_item(services, "item_c", "grace", "Ship the cache")
     await client.post(
         f"{TOOLS_PREFIX}/report",
         json={"text": "cache half done", "item_id": "item_c"},

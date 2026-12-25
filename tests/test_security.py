@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import httpx
 import pytest
 
@@ -13,7 +15,7 @@ from relayagents.core.events import Actor, Event, QuestionOpened
 from relayagents.core.store import EventStore
 from relayagents.tools.rest import TOOLS_PREFIX
 from relayagents.tools.runtime import redact
-from tests.conftest import FIXTURES, auth
+from tests.conftest import FIXTURES, auth, create_item
 
 
 async def test_agent_cannot_mint_a_human_token(client: httpx.AsyncClient, team) -> None:  # type: ignore[no-untyped-def]
@@ -450,16 +452,6 @@ async def test_minted_tokens_never_exceed_the_minting_tokens_scopes(  # type: ig
     assert await scopes_of(auth(token)) == ["events:read"]
 
 
-async def _create_item(
-    client: httpx.AsyncClient, tok: str, item_id: str, assignee: str | None
-) -> None:
-    payload = {"type": "action_item.created", "item_id": item_id, "title": "Ship the cache"}
-    if assignee is not None:
-        payload["assignee"] = assignee
-    r = await client.post("/v1/events", json={"payload": payload}, headers=auth(tok))
-    assert r.status_code == 201, r.text
-
-
 async def _non_audit_events(services) -> int:  # type: ignore[no-untyped-def]
     from sqlalchemy import func, select
 
@@ -473,7 +465,7 @@ async def _non_audit_events(services) -> int:  # type: ignore[no-untyped-def]
 
 async def test_cannot_close_a_teammates_item(client: httpx.AsyncClient, services, team) -> None:  # type: ignore[no-untyped-def]
     # #32: report --close-item closed any item, as long as it existed.
-    await _create_item(client, team["ada"]["human"], "item_g", "grace")
+    await create_item(services, "item_g", "grace")
     before = await _non_audit_events(services)
     for tok in (team["linus"]["agent"], team["linus"]["human"]):
         r = await client.post(
@@ -501,8 +493,10 @@ async def test_cannot_close_a_teammates_item(client: httpx.AsyncClient, services
     assert r.status_code == 200 and r.json()["closed_item_id"] == "item_g"
 
 
-async def test_an_unassigned_item_can_be_closed_by_anyone(client: httpx.AsyncClient, team) -> None:  # type: ignore[no-untyped-def]
-    await _create_item(client, team["ada"]["human"], "item_u", None)
+async def test_an_unassigned_item_can_be_closed_by_anyone(
+    client: httpx.AsyncClient, services, team
+) -> None:  # type: ignore[no-untyped-def]
+    await create_item(services, "item_u", None)
     r = await client.post(
         f"{TOOLS_PREFIX}/report",
         json={"text": "took care of it", "item_id": "item_u", "close_item": True},
@@ -513,7 +507,7 @@ async def test_an_unassigned_item_can_be_closed_by_anyone(client: httpx.AsyncCli
 
 @pytest.mark.parametrize("nobody", ["", "  ", "grcae"])
 async def test_an_item_assigned_to_nobody_we_know_is_unassigned(
-    client: httpx.AsyncClient, team, nobody: str
+    client: httpx.AsyncClient, services, team, nobody: str
 ) -> None:  # type: ignore[no-untyped-def]
     # Review of #59: meeting participants are not checked against known users, so an item can be
     # assigned to "" or to a misspelled name. Nobody could then close or reassign it.
@@ -523,7 +517,7 @@ async def test_an_item_assigned_to_nobody_we_know_is_unassigned(
     for kind in ("human", "agent"):
         tok = team["linus"][kind]
         for n in ("report", "closed", "updated"):
-            await _create_item(client, team["ada"]["human"], f"item_{kind}_{n}", nobody)
+            await create_item(services, f"item_{kind}_{n}", nobody)
         r = await client.post(
             f"{TOOLS_PREFIX}/report",
             json={"text": "did it", "item_id": f"item_{kind}_report", "close_item": True},
@@ -635,11 +629,11 @@ async def test_the_assignee_can_ask_in_an_items_thread(
 
 
 async def test_an_item_thread_is_open_to_whoever_has_the_item(
-    client: httpx.AsyncClient, team
+    client: httpx.AsyncClient, services, team
 ) -> None:  # type: ignore[no-untyped-def]
     # Review of #59: the PM opens an item's conversation only when the assignee has a registered
     # agent, and only with them. So an assignee without one, or a later one, could not ask in it.
-    await _create_item(client, team["ada"]["human"], "item_own", "grace")
+    await create_item(services, "item_own", "grace")
     ask = {"user": "ada", "question": "Which cache?", "thread_id": "item_own"}
 
     async def asked(who: str) -> int:
@@ -670,7 +664,7 @@ async def test_an_item_named_after_a_conversation_does_not_open_it(
         await session.commit()
     thread = (await _ask(client, team["ada"]["agent"], "grace")).json()["thread_id"]
     for taken in ("item_old", thread, "tokens:ada"):
-        await _create_item(client, team["linus"]["human"], taken, "linus")
+        await create_item(services, taken, "linus")
         assert (await _ask(client, team["linus"]["agent"], "ada", taken)).status_code == 400
 
 
@@ -679,7 +673,7 @@ async def test_raw_events_cannot_change_a_teammates_item(
 ) -> None:  # type: ignore[no-untyped-def]
     # #32 again, one layer down: POST /v1/events published action_item.closed and .updated as-is,
     # so a teammate could close the item, or reassign it to themselves and then close it.
-    await _create_item(client, team["ada"]["human"], "item_raw", "grace")
+    await create_item(services, "item_raw", "grace")
     before = await _non_audit_events(services)
     for payload in (
         {"type": "action_item.closed", "item_id": "item_raw"},
@@ -733,10 +727,52 @@ async def test_raw_events_cannot_name_an_item_that_does_not_exist(
             assert r.status_code == 404 and "no such action item" in r.json()["detail"], r.text
     assert await _non_audit_events(services) == before
     # a report about no item in particular, or about anyone's existing item, stays allowed
-    await _create_item(client, team["ada"]["human"], "item_real", "grace")
+    await create_item(services, "item_real", "grace")
     for named in ({}, {"item_id": "item_real"}):
         r = await _publish(client, tok, type="report.posted", text="helped out", **named)
         assert r.status_code == 201, r.text
+
+
+@pytest.mark.parametrize("kind", ["human", "agent"])
+async def test_raw_events_cannot_assign_a_new_item_to_a_teammate(
+    client: httpx.AsyncClient, services, team, kind: str
+) -> None:  # type: ignore[no-untyped-def]
+    # #60: anyone could create an item for a teammate, and it showed up in that teammate's
+    # `my_items` and standup as if a meeting had produced it.
+    async def create(item_id: str, **more: Any) -> httpx.Response:
+        payload = {"type": "action_item.created", "item_id": item_id, "title": "Do my chores"}
+        return await _publish(client, team["linus"][kind], **payload, **more)
+
+    before = await _non_audit_events(services)
+    for other in ("grace", "", "  ", "nobody", "Linus", "linus.claude-code"):
+        r = await create("item_new", assignee=other)
+        assert r.status_code == 403 and "for yourself" in r.json()["detail"], (other, r.text)
+    assert await _non_audit_events(services) == before
+    # an item for oneself, or for nobody yet, is fine
+    for n, own in enumerate(({"assignee": "linus"}, {"assignee": None}, {})):
+        r = await create(f"item_own_{n}", **own)
+        assert r.status_code == 201, r.text
+    r = await client.post(f"{TOOLS_PREFIX}/my_items", json={}, headers=auth(team["linus"]["agent"]))
+    assert [i["id"] for i in r.json()["items"]] == ["item_own_0"]
+
+
+@pytest.mark.parametrize("kind", ["human", "agent"])
+async def test_raw_events_cannot_reuse_an_item_id(
+    client: httpx.AsyncClient, services, team, kind: str
+) -> None:  # type: ignore[no-untyped-def]
+    # #60: the projection ignores a second action_item.created for an id, so the event stayed in
+    # the log, saying something about the item that was never true.
+    await create_item(services, "item_taken", "grace", "Ship the cache")
+    before = await _non_audit_events(services)
+    r = await _publish(
+        client,
+        team["linus"][kind],
+        type="action_item.created",
+        item_id="item_taken",
+        title="Never mind the cache",
+    )
+    assert r.status_code == 409 and "item_taken already exists" in r.json()["detail"], r.text
+    assert await _non_audit_events(services) == before
 
 
 async def test_published_questions_do_not_make_you_a_participant(

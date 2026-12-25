@@ -1,4 +1,4 @@
-"""Item ownership under concurrency. SQLite has no row locks, so this needs PostgreSQL."""
+"""What a caller may publish, under concurrency. SQLite has no row locks, so this needs PostgreSQL."""
 
 from __future__ import annotations
 
@@ -67,7 +67,7 @@ async def test_a_closure_that_races_a_reassignment_is_refused(
 ) -> None:  # type: ignore[no-untyped-def]
     # Grace hands the item to Linus while her agent closes it. The closure used to pass its check
     # on the old assignee, wait for the reassignment to commit, and then close Linus's item.
-    await create_item(client, team["ada"]["human"], "item_race", "grace")
+    await create_item(services, "item_race", "grace")
     url, body = {
         "report": (
             f"{TOOLS_PREFIX}/report",
@@ -99,12 +99,42 @@ async def test_a_closure_that_races_a_reassignment_is_refused(
         assert item is not None and (item.assignee, item.status) == ("linus", "open")
 
 
+async def test_two_callers_cannot_both_create_one_item_id(
+    client: httpx.AsyncClient, services, team
+) -> None:  # type: ignore[no-untyped-def]
+    # The check for a taken id cannot see a creation that has not committed yet. The projection's
+    # primary key can, and the event must not stay in the log when it does.
+    payload = {"type": "action_item.created", "item_id": "item_new", "title": "Mine"}
+    async with services.db.session() as first, services.db.session() as watch:
+        await apply(
+            first,
+            Event.new(
+                ActionItemCreated(item_id="item_new", title="Ship the cache", assignee="grace"),
+                actor=Actor.system("relay.extractor"),
+                source="meeting",
+            ),
+        )
+        second = asyncio.create_task(
+            client.post(
+                "/v1/events", json={"payload": payload}, headers=auth(team["linus"]["agent"])
+            )
+        )
+        await _blocked(watch)
+        await first.commit()
+        r = await second
+    assert r.status_code == 409, r.text
+    async with services.db.session() as session:
+        assert await EventStore(session).query(types=["action_item.created"]) == []
+        item = await session.get(ActionItemRow, "item_new")
+        assert item is not None and item.title == "Ship the cache"
+
+
 async def test_a_replay_does_not_leave_items_unowned_meanwhile(
     client: httpx.AsyncClient, services, team
 ) -> None:  # type: ignore[no-untyped-def]
     # `relay replay` deletes and re-inserts every item in one transaction. A change that waited on
     # the deleted row found nothing, took the item for nobody's, and applied to the new row.
-    await create_item(client, team["ada"]["human"], "item_replay", "grace")
+    await create_item(services, "item_replay", "grace")
     async with services.db.session() as replay, services.db.session() as watch:
         await rebuild(replay, EventStore(replay))
         payload = {"type": "action_item.updated", "item_id": "item_replay", "assignee": "linus"}
