@@ -26,6 +26,9 @@ class ToolSpec:
     # CLI: human-readable output. Takes this tool's own output_model, which Callable cannot
     # express per spec, hence Any.
     render: Callable[[Any], str] | None = None
+    # Audit: turn the validated arguments into what ``tool.called`` stores. For tools whose
+    # arguments are bulky or better kept out of the append-only log; redaction still runs after.
+    audit_arguments: Callable[[dict[str, Any]], dict[str, Any]] | None = None
 
     @property
     def title(self) -> str:

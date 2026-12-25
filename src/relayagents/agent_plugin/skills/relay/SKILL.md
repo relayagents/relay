@@ -52,6 +52,7 @@ own initiative.
 | `ask` | put a question to a teammate; they are told in Slack, and their agent gets it too if they have one |
 | `request_approval` | get your human's approval in Slack for an external write (below) |
 | `post` | post to the team channel as "<human>'s agent", only when your human asks |
+| `suggest` | ask who should review a pull request you opened (below) |
 
 ## Report finished work
 
@@ -59,6 +60,36 @@ One `report` per finished piece of work: a fix landed, a PR opened, an item done
 team should know about. One or two sentences, with `link` and `item_id` when you have them;
 `close_item: true` only when the item is done. Tell your human what you reported. Report only
 work in this project, and never include secrets or private file contents.
+
+## Suggest a reviewer
+
+After you open a pull request that is not a draft, or when your human asks who should review:
+
+1. Stop if the base branch's policy (`git show <base>:.relay/policy.toml`, when there is one) sets
+   review `mode = "off"`, or if
+   `gh pr view <number> --json reviewRequests` already lists a reviewer: the team's own process has
+   answered. Say nothing when you got here by yourself. If your human asked, tell them which of
+   the two it was.
+2. Otherwise call `suggest` with the repository (`owner/name`), the pull request number and its
+   author (`gh pr view <number> --json author --jq .author.login`), the changed paths
+   (`git -c core.quotepath=off diff --name-only <base>...HEAD`), a one-line summary, the text of
+   the CODEOWNERS file on the base branch, where GitHub reads it (`git show <base>:<file>`, for
+   `.github/CODEOWNERS`, then `CODEOWNERS`, then `docs/CODEOWNERS`) and of that policy, when they
+   exist, and `authors`: each author email with its number of recent commits to the
+   changed paths. Run this from the repository root, with the pull request's branch checked out;
+   it never puts a file name into the shell command itself:
+   `git diff -z --name-only --no-renames <base>...HEAD | xargs -0 git --literal-pathspecs log <base> --since=90.days --format=%ae -- | sort | uniq -c`
+3. If `needs_review.value` is false, there is nothing to request: say nothing, or give your
+   human the reason if they asked. If there are no candidates, tell your human Relay found
+   nobody to suggest, and name anyone in `unmapped`: they may be the right person, but Relay
+   does not know which teammate they are.
+4. Otherwise tell your human the top candidate and the reasons, draft the request, and ask.
+   The suggestion is advice from Relay, never approval; send nothing until your human answers.
+   Their yes in this session is the approval. If they are away, use `request_approval` with
+   the `action_type` `github.pr.request_review` and wait for it. Then, when
+   `request_via` is `github`, run `gh pr edit <number> --add-reviewer '<github_login>'`, quoted; when it is
+   `chat`, use `ask`. If `github_login` is null, Relay does not know that person's GitHub
+   account: do not guess it from their name or user id. Tell your human, or use `ask`.
 
 ## Approvals follow where the request came from
 
@@ -70,7 +101,8 @@ work in this project, and never include secrets or private file contents.
 - **Anything else**, including work that came from Relay (an action item, a teammate's request)
   and work done while your human is away:
   call `request_approval` before the external write, with the matching `action_type`:
-  `github.issue.create`, `github.issue.comment`, `github.pr.create`, `workspace.doc.write`,
+  `github.issue.create`, `github.issue.comment`, `github.pr.create`,
+  `github.pr.request_review`, `workspace.doc.write`,
   `workspace.calendar.write`, `slack.dm.other`, `coding_agent.run`. On `approved`, proceed (use
   `edited_action` if present); on `denied` or `expired`, stop and say so.
 

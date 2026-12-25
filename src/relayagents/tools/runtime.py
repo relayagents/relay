@@ -48,7 +48,7 @@ async def invoke(
                     call_id=call_id,
                     tool=spec.name,
                     transport=ctx.transport,
-                    arguments=_redact(inp.model_dump(mode="json")),
+                    arguments=_redact(_audit_arguments(spec, inp)),
                 ),
                 actor=ctx.actor,
                 source="api" if ctx.transport in ("mcp", "rest", "internal") else "cli",
@@ -84,6 +84,11 @@ async def invoke(
                     )
                 )
                 await session.commit()
+
+
+def _audit_arguments(spec: ToolSpec, inp: BaseModel) -> dict[str, Any]:
+    args = inp.model_dump(mode="json")
+    return spec.audit_arguments(args) if spec.audit_arguments is not None else args
 
 
 def _redact(args: dict[str, Any]) -> dict[str, Any]:
