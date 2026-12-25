@@ -22,7 +22,9 @@ from relayagents.core.suggestions import (
 )
 from relayagents.tools import handlers, schemas
 from relayagents.tools.context import Services
+from relayagents.tools.registry import _render_suggestion
 from relayagents.tools.rest import TOOLS_PREFIX
+from relayagents.tools.schemas import NeedsReview, ReviewerCandidate, SuggestOutput
 from tests.conftest import auth
 
 # ---- scoring --------------------------------------------------------------------------------
@@ -156,6 +158,27 @@ async def test_resolve_identities_leaves_shared_bindings_unmapped(
     assert mapped == {"@ada-gh": "ada"}
     # The noreply address is the same login as "@shared-gh", so it is not listed again.
     assert unmapped == ["@shared-gh", "pair@example.com"]
+
+
+async def test_a_member_known_only_by_a_noreply_email_is_found(
+    services: Services, team: dict[str, dict[str, str]]
+) -> None:
+    async with services.db.session() as session:
+        grace = await session.get(UserRow, "grace")
+        linus = await session.get(UserRow, "linus")
+        assert grace is not None and linus is not None
+        grace.email = "1234+Grace-GH@users.noreply.github.com"
+        linus.github_login, linus.email = "linus-gh", "linus-gh@users.noreply.github.com"
+        await session.commit()
+        commits = ["1234+grace-gh@users.noreply.github.com", "linus-gh@users.noreply.github.com"]
+        assert await resolve_identities(session, commits) == (
+            dict(zip(commits, ["grace", "linus"], strict=True)),
+            [],
+        )
+        # The address names a login, so claiming it takes that login from nobody.
+        linus.email = "grace-gh@users.noreply.github.com"
+        await session.commit()
+        assert await resolve_identities(session, commits[:1]) == ({}, commits[:1])
 
 
 async def test_resolve_identities_lists_an_unmapped_identity_once(
@@ -691,3 +714,45 @@ async def test_suggest_refuses_paths_it_cannot_read(
 ) -> None:
     r = await client.post(SUGGEST, json=_body(paths=[path]), headers=auth(bound["ada"]["agent"]))
     assert r.status_code == 422, r.text
+
+
+def test_candidates_are_ranked_before_their_scores_are_rounded() -> None:
+    ranked = score_reviewers(
+        files_by_user={},
+        total_files=0,
+        commits_by_user={"ada": 1, "grace": 1001, "linus": 1002},
+        total_commits=10_000,
+        requester="mallory",
+    )
+    assert [s.user for s in ranked] == ["linus", "grace", "ada"]
+
+
+def test_the_cli_shows_everything_an_agent_needs_to_act_on() -> None:
+    def shown(**changes: Any) -> str:
+        reply = SuggestOutput(
+            event_id="evt_1",
+            needs_review=NeedsReview(value=True, reason="changed files outside the ignore list"),
+            candidates=[],
+            unmapped=[],
+            request_via="github",
+        )
+        return _render_suggestion(reply.model_copy(update=changes))
+
+    grace = ReviewerCandidate(user="grace", github_login="grace-gh", score=1.5, reasons=["a", "b"])
+    linus = ReviewerCandidate(user="linus", github_login=None, score=0.25, reasons=["c"])
+    assert shown(candidates=[grace, linus], unmapped=["@org/core"]).splitlines() == [
+        "review needed: changed files outside the ignore list",
+        "1.500  grace (GitHub: grace-gh)  a; b",
+        "0.250  linus (GitHub login unknown)  c",
+        "not matched to one teammate: @org/core",
+        "request the review through github (evt_1)",
+    ]
+    assert shown(unmapped=["@org/core"]).splitlines() == [
+        "review needed: changed files outside the ignore list",
+        "nobody to suggest",
+        "not matched to one teammate: @org/core",
+    ]
+    off = NeedsReview(value=False, reason="suggestions are off in this repository")
+    assert shown(needs_review=off, event_id=None) == (
+        "no review needed: suggestions are off in this repository"
+    )

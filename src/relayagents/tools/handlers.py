@@ -517,7 +517,7 @@ async def suggest(ctx: ToolContext, inp: SuggestInput) -> SuggestOutput:
                 requester=ctx.user_id,
             )[: inp.limit]
             candidates = [
-                SuggestionCandidate(user=s.user, score=s.score, reasons=list(s.reasons))
+                SuggestionCandidate(user=s.user, score=round(s.score, 3), reasons=list(s.reasons))
                 for s in ranked
             ]
             if candidates:

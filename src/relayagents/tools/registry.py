@@ -56,10 +56,19 @@ def _render_decisions(out: schemas.DecisionsOutput) -> str:
 
 
 def _render_suggestion(out: schemas.SuggestOutput) -> str:
-    if not out.candidates:
-        return out.needs_review.reason
-    lines = [f"{c.score:.3f}  {c.user}  {'; '.join(c.reasons)}" for c in out.candidates]
-    return "\n".join([*lines, f"({out.event_id})"])
+    needs = out.needs_review
+    lines = [f"{'review needed' if needs.value else 'no review needed'}: {needs.reason}"]
+    for c in out.candidates:
+        login = f"GitHub: {c.github_login}" if c.github_login else "GitHub login unknown"
+        lines.append(f"{c.score:.3f}  {c.user} ({login})  {'; '.join(c.reasons)}")
+    if needs.value and not out.candidates:
+        lines.append("nobody to suggest")
+    if out.unmapped:
+        names = ", ".join(" ".join(name.split()) for name in out.unmapped)
+        lines.append(f"not matched to one teammate: {names}")
+    if out.candidates:
+        lines.append(f"request the review through {out.request_via} ({out.event_id})")
+    return "\n".join(lines)
 
 
 def _audit_suggest(args: dict[str, Any]) -> dict[str, Any]:

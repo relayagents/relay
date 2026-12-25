@@ -104,10 +104,10 @@ async def resolve_identities(
     by_email: dict[str, str | None] = {}
     rows = await session.execute(select(UserRow.id, UserRow.github_login, UserRow.email))
     for user_id, login, email in rows.all():
-        for index, value in ((by_login, login), (by_email, email)):
-            if value:
-                key = value.strip().lower()
-                index[key] = user_id if key not in index else None
+        for value in filter(None, (login, email)):
+            key = _identity_key(value)
+            index = by_email if "@" in key else by_login
+            index[key] = user_id if index.get(key, user_id) == user_id else None
 
     mapped: dict[str, str] = {}
     unmapped: dict[str, str] = {}
@@ -161,7 +161,7 @@ def score_reviewers(
         commits = commits_by_user.get(user, 0)
         ownership = files / total_files if total_files > 0 else 0.0
         familiarity = commits / total_commits if total_commits > 0 else 0.0
-        score = round(WEIGHT_OWNERSHIP * ownership + WEIGHT_FAMILIARITY * familiarity, 3)
+        score = WEIGHT_OWNERSHIP * ownership + WEIGHT_FAMILIARITY * familiarity
         if score <= 0:
             continue
         reasons: list[str] = []
