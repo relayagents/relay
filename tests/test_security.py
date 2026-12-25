@@ -13,6 +13,7 @@ from relayagents.api.a2a_broker.types import Message
 from relayagents.api.auth import DEFAULT_SCOPES, mint_token
 from relayagents.api.routes.users import AddUserIn, approve_device, create_user_with_tokens
 from relayagents.core.events import Actor, DecisionMade, Event, QuestionAnswered, QuestionOpened
+from relayagents.core.ids import new_id
 from relayagents.core.models import MeetingRow
 from relayagents.core.projections import apply as project
 from relayagents.core.store import EventStore
@@ -835,8 +836,7 @@ async def test_raw_events_cannot_claim_a_meeting_produced_them(
     client: httpx.AsyncClient, services, team, kind: str
 ) -> None:  # type: ignore[no-untyped-def]
     # Review of #60: `items` shows an item's meeting_id, and `recall` a hit's source segments, so
-    # either made a caller's own words look extracted from a meeting. Segment ids are only unique
-    # within one meeting, so there is no telling which meeting a cited one belongs to.
+    # either made a caller's own words look extracted from a meeting.
     await _meeting(services, "mtg_his", "ada", "linus")
     tok = team["linus"][kind]
     item = {"type": "action_item.created", "item_id": "item_x", "title": "x"}
@@ -858,14 +858,85 @@ async def test_raw_events_cannot_claim_a_meeting_produced_them(
         r = await client.post("/v1/events", json=body, headers=auth(tok))
         assert r.status_code == 403 and "segment_ids" in r.json()["detail"], r.text
     assert await _non_audit_events(services) == before
-    # citing the events something follows from is what provenance is for
-    r = await _publish(client, tok, type="report.posted", text="read the notes")
-    body = {
-        "payload": {"type": "report.posted", "text": "acted on them"},
-        "provenance": {"parent_event_ids": [r.json()["id"]]},
-    }
-    r = await client.post("/v1/events", json=body, headers=auth(tok))
+
+
+@pytest.mark.parametrize("kind", ["human", "agent"])
+async def test_raw_events_cannot_cite_sources_they_do_not_have(
+    client: httpx.AsyncClient, services, team, kind: str
+) -> None:  # type: ignore[no-untyped-def]
+    # Review of #60: `recall` puts parent events, tool calls, source segments, and the event's own
+    # decision or question id into one unlabeled list, `related_ids`, for the reader to follow.
+    tok = team["linus"][kind]
+
+    async def cite(payload: dict[str, str], **provenance: list[str]) -> httpx.Response:
+        body = {"payload": payload, "provenance": provenance}
+        return await client.post("/v1/events", json=body, headers=auth(tok))
+
+    report = {"type": "report.posted", "text": "acted on the notes"}
+    real = (await cite(report)).json()["id"]
+    before = await _non_audit_events(services)
+    for parents in (["evt_nope"], [real, "evt_nope"], [""]):
+        r = await cite(report, parent_event_ids=parents)
+        assert r.status_code == 404 and "no such event" in r.json()["detail"], (parents, r.text)
+    r = await cite(report, tool_call_ids=["call_x"])
+    assert r.status_code == 403 and "tool_call_ids" in r.json()["detail"], r.text
+    # a segment of an uploaded transcript, one from WhisperX, an event, a meeting, and a made-up id
+    for other in ("seg_0004", "mtg_01ABC:seg0004", real, "mtg_dec_q_1", "42", ""):
+        r = await cite({"type": "decision.made", "decision_id": other, "statement": "x"})
+        assert r.status_code == 422 and "'dec_'" in r.json()["detail"], (other, r.text)
+        r = await cite({"type": "question.opened", "question_id": other, "text": "x"})
+        assert r.status_code == 422 and "'q_'" in r.json()["detail"], (other, r.text)
+    assert await _non_audit_events(services) == before
+    # citing the events something follows from is what provenance is for, a teammate's included
+    r = await client.post(
+        "/v1/events", json={"payload": report}, headers=auth(team["ada"]["human"])
+    )
+    r = await cite(report, parent_event_ids=[real, r.json()["id"], real])
     assert r.status_code == 201, r.text
+    for payload in (
+        {"type": "decision.made", "decision_id": new_id("dec"), "statement": "x"},
+        {"type": "question.opened", "question_id": new_id("q"), "text": "x"},
+    ):
+        assert (await cite(payload)).status_code == 201
+
+
+@pytest.mark.parametrize("kind", ["human", "agent"])
+async def test_an_item_from_a_meeting_keeps_its_title(
+    client: httpx.AsyncClient, services, team, kind: str
+) -> None:  # type: ignore[no-untyped-def]
+    # Review of #60: retitle a meeting's item and then hand it over, and a teammate has work the
+    # meeting never gave them, credited to the meeting.
+    async def update(item_id: str, **change: str) -> httpx.Response:
+        payload = {"type": "action_item.updated", "item_id": item_id, **change}
+        return await _publish(client, team["linus"][kind], **payload)
+
+    await create_item(services, "item_his", "linus", "Ship the cache")
+    await create_item(services, "item_free", None, "Ship the cache")
+    before = await _non_audit_events(services)
+    for item_id in ("item_his", "item_free"):
+        for change in ({}, {"assignee": "grace"}, {"assignee": "linus"}, {"status": "blocked"}):
+            for title in ("Do my chores", ""):
+                r = await update(item_id, title=title, **change)
+                assert r.status_code == 403 and "title" in r.json()["detail"], r.text
+    assert await _non_audit_events(services) == before
+    # its due date, status, and owner may still change, and repeating the title changes nothing
+    for change in (
+        {"due": "2030-01-01T00:00:00Z"},
+        {"status": "blocked", "title": "Ship the cache"},
+        {"assignee": "grace"},
+    ):
+        r = await update("item_his", **change)
+        assert r.status_code == 201, r.text
+    # an item he published himself is his to retitle
+    r = await _publish(
+        client,
+        team["linus"][kind],
+        type="action_item.created",
+        item_id="item_own",
+        title="Tidy up",
+        assignee="linus",
+    )
+    assert (await update("item_own", title="Tidy up the docs")).status_code == 201
 
 
 async def _team_decision(services, decision_id: str) -> None:  # type: ignore[no-untyped-def]

@@ -6,6 +6,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import AfterValidator, BaseModel
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -23,7 +24,7 @@ from relayagents.core.events import (
     ReportPosted,
 )
 from relayagents.core.indexing import index_later
-from relayagents.core.models import ActionItemRow, DecisionRow, MeetingRow
+from relayagents.core.models import ActionItemRow, DecisionRow, EventRow, MeetingRow
 from relayagents.core.permissions import may_change_item
 from relayagents.core.projections import apply as project
 from relayagents.core.projections import item_owner
@@ -53,9 +54,14 @@ async def _authorize(session: AsyncSession, event: Event, user_id: str) -> None:
     The one check for every publishable type. It runs before anything is appended, because the
     log cannot take an event back.
     """
-    p = event.payload
-    if event.provenance.segment_ids:
-        raise HTTPException(403, "only extraction may cite transcript segments (segment_ids)")
+    p, cited = event.payload, event.provenance
+    if cited.segment_ids or cited.tool_call_ids:
+        raise HTTPException(403, "only Relay may set provenance segment_ids or tool_call_ids")
+    if cited.parent_event_ids:
+        parents = set(cited.parent_event_ids)
+        known = await session.scalars(select(EventRow.id).where(EventRow.id.in_(parents)))
+        if missing := parents.difference(known):
+            raise HTTPException(404, f"no such event: {min(missing)}")
     if isinstance(p, ActionItemUpdated | ActionItemClosed | ReportPosted) and p.item_id is not None:
         # A change locks the item, so a concurrent reassignment cannot land between this check and
         # the change. Anyone may report on any item, so a report does not.
@@ -68,11 +74,16 @@ async def _authorize(session: AsyncSession, event: Event, user_id: str) -> None:
             raise HTTPException(
                 403, f"action item {item.id} is assigned to {owner}; only they can change it"
             )
-        if isinstance(p, ActionItemUpdated) and p.assignee not in (None, user_id):
-            # Only work from a meeting can be handed on. Otherwise publishing an item and then
-            # assigning it would do what creating it for a teammate may not.
+        if isinstance(p, ActionItemUpdated):
+            # Only work a meeting gave can be handed on, and only as the meeting put it. Otherwise
+            # an update could do what creating an item for a teammate may not.
             created = await EventStore(session).get(item.source_event_id)
-            if created is None or created.source != "meeting":
+            from_meeting = created is not None and created.source == "meeting"
+            if from_meeting and p.title not in (None, item.title):
+                raise HTTPException(
+                    403, f"action item {item.id} is from a meeting; its title cannot be changed"
+                )
+            if not from_meeting and p.assignee not in (None, user_id):
                 raise HTTPException(
                     403, f"action item {item.id} is not from a meeting; assign it only to yourself"
                 )
@@ -81,9 +92,7 @@ async def _authorize(session: AsyncSession, event: Event, user_id: str) -> None:
             raise HTTPException(403, "publish an action item for yourself, or leave it unassigned")
         if p.meeting_id is not None:
             raise HTTPException(403, "only extraction may set an item's meeting_id")
-        if not p.item_id.startswith("item_"):
-            # Item ids are thread ids too (below): one named `tokens:ada` would open that thread.
-            raise HTTPException(422, "item_id must start with 'item_', like the ids Relay makes")
+        _check_new_id(p.item_id, "item_")
         if await session.get(ActionItemRow, p.item_id) is not None:
             raise HTTPException(409, f"action item {p.item_id} already exists")
     elif isinstance(p, DecisionMade):
@@ -91,9 +100,11 @@ async def _authorize(session: AsyncSession, event: Event, user_id: str) -> None:
             raise HTTPException(403, "only extraction may supersede a decision (ADR-0005)")
         if set(p.decided_by) - {user_id}:
             raise HTTPException(403, "decided_by may name only you; leave it empty otherwise")
+        _check_new_id(p.decision_id, "dec_")
         if await session.get(DecisionRow, p.decision_id) is not None:
             raise HTTPException(409, f"decision {p.decision_id} already exists")
     elif isinstance(p, QuestionOpened):
+        _check_new_id(p.question_id, "q_")
         if await EventStore(session).question(p.question_id) is not None:
             raise HTTPException(409, f"question {p.question_id} already exists")
     elif isinstance(p, QuestionAnswered):
@@ -117,6 +128,16 @@ async def _authorize(session: AsyncSession, event: Event, user_id: str) -> None:
         and not await _takes_part(session, thread, user_id)
     ):
         raise HTTPException(403, f"thread {thread!r} is not yours to file under")
+
+
+def _check_new_id(new_id: str, prefix: str) -> None:
+    """Hold a caller's new id to the prefix Relay's own have, so it cannot pass for something else.
+
+    An item id is also a thread id: one named ``tokens:ada`` would open that thread. And ``recall``
+    lists an event's own id next to its sources: one named ``seg_0004`` would look like a segment.
+    """
+    if not new_id.startswith(prefix):
+        raise HTTPException(422, f"id {new_id!r} must start with {prefix!r}, like Relay's own")
 
 
 async def _takes_part(session: AsyncSession, thread_id: str | None, user_id: str) -> bool:

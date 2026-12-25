@@ -40,10 +40,14 @@ Rules that keep an agent from escalating to its human:
   - A new item is for the caller or for nobody yet (403), under an id not in use (409). Only
     extraction assigns new work to a teammate. For the same reason, an item that a caller
     published can later be set only to whoever is making the change (403). An item from a meeting
-    can be handed to anyone by whoever may change it.
-  - Nothing published may look as if a meeting produced it (403): only extraction sets an item's
-    `meeting_id` and cites transcript segments in `provenance.segment_ids`. Citing tool calls and
-    parent events is fine.
+    can be handed to anyone by whoever may change it, but keeps the title the meeting gave it
+    (403), so nobody is handed work the meeting did not produce.
+  - Nothing published may look as if a meeting produced it, or cite a source it does not have.
+    Only extraction sets an item's `meeting_id`, and only Relay sets `segment_ids` and
+    `tool_call_ids` in `provenance` (403). `parent_event_ids` must name events that exist (404).
+  - A new id starts as Relay's own do: `item_`, `dec_` for a decision, `q_` for a question (422).
+    Otherwise it could pass for something else: item ids are thread ids too, and `recall` lists a
+    decision's or question's id next to its sources.
   - A decision may not set `supersedes` or name anyone but the caller in `decided_by` (403), or
     reuse the id of another decision (409). What replaces what is the extractor's call
     ([ADR-0005](adr/0005-team-memory-without-a-graph.md)).
@@ -52,9 +56,7 @@ Rules that keep an agent from escalating to its human:
     answer one addressed to nobody: the digest puts those to the whole team. The question must
     exist (404), and a new one needs an id not in use (409).
   - `thread_id` may be left out. Otherwise it must be an existing action item, a conversation the
-    caller takes part in, or a meeting whose participants include them (403). Item ids are thread
-    ids too, so a new item's id must start with `item_`, or it could be named after someone
-    else's thread (422).
+    caller takes part in, or a meeting whose participants include them (403).
 - `ask` and a new A2A `message/send` can name an existing thread only when the caller takes part in
   that conversation: they or their agents spoke in it, it was addressed to them, or it is about an
   item assigned to them.

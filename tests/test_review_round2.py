@@ -163,7 +163,7 @@ async def test_new_events_are_queued_for_indexing(
     )
     await client.post(
         "/v1/events",
-        json={"payload": {"type": "decision.made", "decision_id": "d", "statement": "s"}},
+        json={"payload": {"type": "decision.made", "decision_id": "dec_d", "statement": "s"}},
         headers=auth(team["ada"]["human"]),
     )
     assert [j[0] for j in services.queue.jobs] == ["index_events", "index_events"]
