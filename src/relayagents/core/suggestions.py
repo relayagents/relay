@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import ColumnElement, func, select
+from sqlalchemy import ColumnElement, exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -277,8 +277,8 @@ async def _asked(session: AsyncSession, question_ids: set[str]) -> dict[str, str
 async def _answers(session: AsyncSession, asked: Mapping[str, str]) -> dict[str, list[Event]]:
     """The answers to these questions, by the id of the event that asked.
 
-    An answer is a ``question.answered``, or the reply with which the agent that ``ask`` sent the
-    question to completed its task. Everyone's newest comes before anyone's second, so the limits
+    An answer is a ``question.answered``, or the first reply with which the agent that ``ask`` sent
+    the question to completed its task: the two may have talked before, or go on after. Everyone's newest comes before anyone's second, so the limits
     hide nobody behind a flood of answers.
     """
 
@@ -291,7 +291,7 @@ async def _answers(session: AsyncSession, asked: Mapping[str, str]) -> dict[str,
 
     if not asked:
         return {}
-    question, sent, reply = aliased(EventRow), aliased(EventRow), aliased(EventRow)
+    question, sent, reply, earlier = (aliased(EventRow) for _ in range(4))
     published = await session.scalars(
         select(reply)
         .where(reply.type == "question.answered", field(reply, "question_id").in_(asked))
@@ -303,6 +303,7 @@ async def _answers(session: AsyncSession, asked: Mapping[str, str]) -> dict[str,
         select(question.id, reply)
         .where(
             question.id.in_(asked.values()),
+            question.source == "a2a",  # written by `ask`; a caller's own could name any message
             sent.type == "agent.message",
             sent.thread_id == question.thread_id,
             sent.actor_id == question.actor_id,
@@ -315,6 +316,16 @@ async def _answers(session: AsyncSession, asked: Mapping[str, str]) -> dict[str,
             field(reply, "role") == "agent",
             field(reply, "state") == "completed",
             field(reply, "text") != "",
+            reply.seq > sent.seq,
+            ~exists().where(
+                earlier.type == "agent.message",
+                earlier.thread_id == reply.thread_id,
+                earlier.actor_id == reply.actor_id,
+                field(earlier, "task_id") == field(reply, "task_id"),
+                field(earlier, "state") == "completed",
+                earlier.seq > sent.seq,
+                earlier.seq < reply.seq,
+            ),
         )
         .order_by(*newest_of_each(reply))
         .limit(EVENTS_PER_TOPIC)

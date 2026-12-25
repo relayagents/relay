@@ -59,6 +59,19 @@ async def _log(
     return event
 
 
+async def _in_thread(
+    services: Services, thread: str, payload: Payload, agent: str, *, source: Any = "a2a"
+) -> None:
+    event = Event.new(payload, actor=Actor.agent(agent), source=source, thread_id=thread)
+    async with services.db.session() as session:
+        await EventStore(session).append(event)
+        await session.commit()
+
+
+async def _message(services: Services, by: str, to: str, thread: str, **fields: Any) -> None:
+    await _in_thread(services, thread, AgentMessage(from_agent=by, to_agent=to, **fields), by)
+
+
 async def _rank(
     services: Services, *topics: str, repository: tuple[Scored, ...] = ()
 ) -> list[Scored]:
@@ -285,28 +298,20 @@ async def test_an_agents_reply_to_ask_is_an_answer(client: httpx.AsyncClient, te
         {"sent_by": "linus.claude-code"},
         {"sent_thread": "thr_2"},
         {"sent_role": "agent"},
+        {"source": "api"},  # published by a caller, who may choose any words
     ],
 )
 async def test_other_messages_are_not_answers(
     services: Services, team: Team, change: dict[str, str]
 ) -> None:
-    async def message(by: str, to: str, thread: str, **fields: Any) -> None:
-        payload = AgentMessage(from_agent=by, to_agent=to, **fields)
-        event = Event.new(payload, actor=Actor.agent(by), source="a2a", thread_id=thread)
-        async with services.db.session() as session:
-            await EventStore(session).append(event)
-            await session.commit()
-
     async def talk(who: str, change: dict[str, str]) -> None:
         text = f"How is the ingest queue run, {who}?"
         thread = f"thr_{who}"
         question = QuestionOpened(question_id=f"q_{who}", text=text, asked_of=who)
         asker, agent = "ada.claude-code", f"{who}.claude-code"
-        event = Event.new(question, actor=Actor.agent(asker), source="a2a", thread_id=thread)
-        async with services.db.session() as session:
-            await EventStore(session).append(event)
-            await session.commit()
-        await message(
+        await _in_thread(services, thread, question, asker, source=change.get("source", "a2a"))
+        await _message(
+            services,
             change.get("sent_by", asker),
             agent,
             change.get("sent_thread", thread),
@@ -317,12 +322,52 @@ async def test_other_messages_are_not_answers(
         reply: dict[str, Any] = {"task_id": f"task_{who}", "role": "agent", "state": "completed"}
         reply["text"] = "arq"
         reply |= {field: value for field, value in change.items() if field in reply}
-        await message(change.get("by", agent), asker, change.get("thread", thread), **reply)
+        by = change.get("by", agent)
+        await _message(services, by, asker, change.get("thread", thread), **reply)
 
     await talk("grace", change)
     assert await _rank(services, "ingest queue") == []
     await talk("linus", {})
     assert _scores(await _rank(services, "ingest queue")) == [("linus", 1.0)]
+
+
+async def test_the_answer_is_the_first_reply_that_completes_the_task(
+    services: Services, team: Team
+) -> None:
+    # Security review of #75: a task goes on for as long as its sender writes, so a reply from
+    # before the question, or to something said after its answer, must not be quoted as the answer.
+    ada, grace = "ada.claude-code", "grace.claude-code"
+
+    async def ada_says(text: str) -> None:
+        await _message(services, ada, grace, "thr", task_id="task", text=text)
+
+    async def grace_says(text: str, state: str) -> None:
+        said = {"task_id": "task", "role": "agent", "state": state, "text": text}
+        await _message(services, grace, ada, "thr", **said)
+
+    async def quoted() -> list[str]:
+        return [
+            r.split(" with ")[1].split(" (")[0]
+            for s in await _rank(services, "payments")
+            for r in s.reasons
+        ]
+
+    await ada_says("Lunch?")
+    await grace_says("Sure", "completed")
+    question = QuestionOpened(question_id="q", text="Do you run payments?", asked_of="grace")
+    await _in_thread(services, "thr", question, ada)
+    await ada_says(question.text)
+    assert await quoted() == []
+    # The sender closing the task is not an answer, and does not hide hers.
+    closed = {"task_id": "task", "role": "agent", "state": "completed", "text": "Never mind"}
+    await _message(services, ada, grace, "thr", **closed)
+    assert await quoted() == []
+    await grace_says("Which part?", "input_required")
+    await ada_says("The invoices")
+    await grace_says("No, Linus does", "completed")
+    await ada_says("Thanks!")
+    await grace_says("Any time", "completed")
+    assert await quoted() == ['"No, Linus does"']
 
 
 async def test_a_second_decision_under_the_same_id_is_nobodys(
