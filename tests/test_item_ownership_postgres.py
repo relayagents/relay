@@ -130,6 +130,28 @@ async def test_two_callers_cannot_both_create_one_item_id(
         assert item is not None and item.title == "Ship the cache"
 
 
+async def test_questions_are_looked_up_in_the_event_payload(
+    client: httpx.AsyncClient, team
+) -> None:  # type: ignore[no-untyped-def]
+    # The lookup reads a JSON field, which PostgreSQL and SQLite each do their own way.
+    r = await client.post(
+        f"{TOOLS_PREFIX}/ask",
+        json={"user": "grace", "question": "Ship it?"},
+        headers=auth(team["ada"]["agent"]),
+    )
+    question = r.json()["question_id"]
+    for who, question_id, status in (
+        ("linus", question, 403),
+        ("grace", "q_nope", 404),
+        ("grace", question, 201),
+    ):
+        payload = {"type": "question.answered", "question_id": question_id, "answer": "Yes"}
+        r = await client.post(
+            "/v1/events", json={"payload": payload}, headers=auth(team[who]["agent"])
+        )
+        assert r.status_code == status, r.text
+
+
 async def test_a_task_that_is_canceled_meanwhile_cannot_be_completed(
     client: httpx.AsyncClient, services, team
 ) -> None:  # type: ignore[no-untyped-def]
