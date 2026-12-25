@@ -55,7 +55,12 @@ async def postgres() -> AsyncIterator[Database]:
                     cwd=Path(__file__).resolve().parents[1],
                     env={**os.environ, "RELAY_DATABASE_URL": db.url},
                 )
-                status = await proc.wait()
+                try:
+                    async with asyncio.timeout(60):
+                        status = await proc.wait()
+                except TimeoutError:
+                    proc.kill()
+                    raise
                 assert status == 0, "PostgreSQL migrations failed"
                 yield db
             finally:

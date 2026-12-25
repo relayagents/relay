@@ -22,10 +22,12 @@ cleanup() {
         compose ps -a || true
         compose logs --no-color --tail 100 || true
     fi
-    compose down --volumes --timeout 10
+    # A failed teardown fails the run, but the image is still removed.
+    compose down --volumes --timeout 10 || status=$(( status ? status : 1 ))
     if [[ $built == true ]]; then
-        docker image rm "$image" >/dev/null
+        docker image rm "$image" >/dev/null || true
     fi
+    exit "$status"
 }
 trap cleanup EXIT
 trap 'exit 130' INT

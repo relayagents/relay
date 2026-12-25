@@ -76,9 +76,7 @@ def approval_flow(client: httpx.Client, agent_token: str) -> None:
 def main() -> None:
     if not __debug__:
         raise RuntimeError("Smoke checks require Python assertions")
-    user = json.loads(
-        subprocess.check_output(["relay", "add-user", "ada", "--no-container", "--json"])
-    )
+    user = json.loads(subprocess.check_output(["relay", "add-user", "ada", "--json"]))
     with httpx.Client(
         base_url="http://127.0.0.1:8000",
         headers={"Authorization": "Bearer " + user["human_token"]},
@@ -86,8 +84,13 @@ def main() -> None:
     ) as client:
         health = client.get("/health").raise_for_status().json()
         assert health["db"] and health["redis"] and not health["slack_configured"]
+        # what `relay setup-agent claude-code --write` sends (ADR-0011: add-user provisions no agent)
+        agent = client.post(
+            "/v1/tokens",
+            json={"label": "smoke", "actor_kind": "agent", "harness": "claude-code"},
+        )
         meeting_flow(client)
-        approval_flow(client, user["agent_token"])
+        approval_flow(client, agent.raise_for_status().json()["token"])
 
 
 if __name__ == "__main__":
