@@ -8,18 +8,22 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+import structlog
+from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Request, UploadFile
 from pydantic import BaseModel
+from redis.exceptions import RedisError
+from sqlalchemy import update
 
-from relayagents.api.auth import current_principal, get_services
+from relayagents.api.auth import current_principal, get_services, human_principal
 from relayagents.core.events import Event, MeetingStarted
 from relayagents.core.ids import new_id
 from relayagents.core.models import MeetingRow
 from relayagents.core.protocols import Transcript
-from relayagents.core.queue import enqueue_meeting_job
-from relayagents.core.store import EventStore
+from relayagents.core.queue import enqueue_meeting_job, next_meeting_job
+from relayagents.core.store import EventStore, rows_matched
 from relayagents.tools.context import Principal, Services
 
+log = structlog.get_logger()
 router = APIRouter(prefix="/v1/meetings", tags=["meetings"])
 
 ALLOWED_AUDIO = {".m4a", ".mp3", ".wav", ".flac", ".ogg", ".webm", ".mp4"}
@@ -99,11 +103,12 @@ def _out(m: MeetingRow) -> MeetingOut:
     )
 
 
-async def _enqueue(request: Request, job: str, meeting_id: str) -> None:
+async def _enqueue(request: Request, row: MeetingRow) -> bool | None:
+    """Queue the meeting's next job. False when the queue already holds it, None without Redis."""
     redis = getattr(request.app.state, "redis", None)
     if redis is None:
-        return  # tests / no-redis dev: the CLI can run `relay worker --once`
-    await enqueue_meeting_job(redis, job, meeting_id)
+        return None  # tests / no-redis dev: the CLI can run `relay worker --once`
+    return await enqueue_meeting_job(redis, next_meeting_job(row.transcript_path), row.id)
 
 
 @router.post("", status_code=202)
@@ -159,10 +164,7 @@ async def upload_meeting(
             )
         )
         await session.commit()
-    if transcript_path:
-        await _enqueue(request, "extract_meeting", meeting_id)
-    else:
-        await _enqueue(request, "transcribe_meeting", meeting_id)
+    await _enqueue(request, row)
     return _out(row)
 
 
@@ -193,3 +195,66 @@ async def get_meeting(
     if row is None:
         raise HTTPException(404, "no such meeting")
     return _out(row)
+
+
+class RetryOut(MeetingOut):
+    enqueued: bool
+    message: str
+
+
+@router.post("/{meeting_id}/retry")
+async def retry_meeting(
+    meeting_id: str,
+    request: Request,
+    principal: Annotated[Principal, Depends(human_principal)],
+    services: Annotated[Services, Depends(get_services)],
+    force: Annotated[bool, Body(embed=True)] = False,
+) -> RetryOut:
+    """Put a failed or stuck meeting back in the queue, for its uploader or an admin (#22).
+
+    ``force`` also takes a meeting that is still ``transcribing`` or ``extracting``. Nothing here can
+    tell whether that run is alive, so only a person who knows its worker is gone should pass it.
+    """
+    async with services.db.session() as session:
+        row = await session.get(MeetingRow, meeting_id)
+        if row is None:
+            raise HTTPException(404, "no such meeting")
+        if row.created_by != principal.user_id and not principal.is_admin:
+            raise HTTPException(
+                403, "only the person who uploaded the meeting or an admin may retry it"
+            )
+        was = row.status
+        if was == "done":
+            raise HTTPException(409, "this meeting is done; there is nothing to retry")
+        if was in ("transcribing", "extracting") and not force:
+            raise HTTPException(
+                409,
+                f"this meeting is {was}: a run may still be active, and a second one would post the"
+                " summary twice. Use force only when the worker that ran it is known to be gone",
+            )
+        # Compare-and-set, so that of two retries, or a retry and a worker, only one wins.
+        moved = await session.execute(
+            update(MeetingRow)
+            .where(MeetingRow.id == meeting_id, MeetingRow.status == was)
+            .values(status="queued", error=None)
+        )
+        await session.refresh(row)
+        if not rows_matched(moved):
+            raise HTTPException(409, f"this meeting is {row.status} now; nothing was changed")
+        await session.commit()
+    log.info("meeting.retried", meeting_id=row.id, was=was, by=principal.actor.id)
+    try:
+        enqueued = await _enqueue(request, row)
+    except (RedisError, OSError) as exc:
+        log.warning("meeting.retry_enqueue_failed", meeting_id=row.id, error=str(exc))
+        enqueued = None
+    if enqueued:
+        message = f"queued again: {next_meeting_job(row.transcript_path)}"
+    elif enqueued is None:
+        message = "not in the queue yet: Redis is unavailable. The hourly sweep adds it later"
+    else:
+        message = (
+            "the queue already holds a job for this meeting, so none was added. If that job is just"
+            " ending, the hourly sweep adds a new one"
+        )
+    return RetryOut(**_out(row).model_dump(), enqueued=bool(enqueued), message=message)

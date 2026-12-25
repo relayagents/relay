@@ -36,6 +36,11 @@ INGEST_QUEUE = "relay:ingest"  # relay-ingest, wherever the GPU is
 MEETING_JOBS = ("transcribe_meeting", "extract_meeting")
 
 
+def next_meeting_job(transcript_path: str | None) -> str:
+    """The job a ``queued`` meeting needs. A saved transcript means transcription is over."""
+    return "extract_meeting" if transcript_path else "transcribe_meeting"
+
+
 async def enqueue_meeting_job(redis: ArqRedis, function: str, meeting_id: str) -> bool:
     """Enqueue a meeting's next job under a fixed id, ``<function>:<meeting_id>``.
 

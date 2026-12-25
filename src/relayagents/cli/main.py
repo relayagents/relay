@@ -23,7 +23,7 @@ app = typer.Typer(
     rich_markup_mode="markdown",
     pretty_exceptions_show_locals=False,  # locals hold tokens; never print them in a traceback
 )
-meeting_app = typer.Typer(help="Meetings: upload audio or transcripts.")
+meeting_app = typer.Typer(help="Meetings: upload audio or transcripts, retry a failed one.")
 standup_app = typer.Typer(
     help="Standup drafts by hand; the workers draft and submit at your standup_time on their own."
 )
@@ -430,6 +430,22 @@ def meeting_list() -> None:
 @meeting_app.command("status")
 def meeting_status(meeting_id: str) -> None:
     _echo_json(_client().get(f"/v1/meetings/{meeting_id}"))
+
+
+@meeting_app.command("retry")
+def meeting_retry(
+    meeting_id: str,
+    force: Annotated[
+        bool,
+        typer.Option(
+            "--force",
+            help="Also retry a meeting that is still transcribing or extracting. Safe only when the"
+            " worker that ran its job is known to be gone: a live run would post the summary twice.",
+        ),
+    ] = False,
+) -> None:
+    """Run a failed meeting again (its uploader or an admin). Fix the cause first."""
+    _echo_json(_client().post(f"/v1/meetings/{meeting_id}/retry", {"force": force}))
 
 
 # ---- standup -----------------------------------------------------------------------------------

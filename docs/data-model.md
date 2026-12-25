@@ -60,7 +60,7 @@ Adding a type: add the payload class and include it in `AnyPayload`, add a sampl
 | `a2a_tasks` | operational | store-and-forward inbox/outbox; messages are also events |
 | `approvals` | operational | pending/approved/denied/expired, Slack message ref for updates |
 | `standup_claims` | operational | one row per user per local day, inserted before a scheduled standup goes out so overlapping cron runs deliver it once |
-| `meetings` | operational | status machine `queued → transcribing → extracting → done | failed`, file paths |
+| `meetings` | operational | status machine `queued → transcribing → extracting → done | failed`, file paths; `relay meeting retry` puts a failed or stuck meeting back to `queued`. Status changes are not events: the log holds what a meeting produced |
 
 Migrations live in `src/relayagents/core/migrations` (Alembic, async). `relay migrate` applies them; the API container does so on start.
 

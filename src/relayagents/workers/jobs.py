@@ -14,7 +14,7 @@ from relayagents.core.models import MeetingRow
 from relayagents.core.projections import apply as project
 from relayagents.core.projections import distinct_topics, list_decisions
 from relayagents.core.protocols import ExtractionContext, RecentDecision, Transcript
-from relayagents.core.queue import enqueue_meeting_job
+from relayagents.core.queue import enqueue_meeting_job, next_meeting_job
 from relayagents.core.store import EventStore, rows_matched
 from relayagents.tools.context import Services
 from relayagents.workers import pm
@@ -117,8 +117,9 @@ async def requeue_stale_meetings(ctx: dict[str, Any]) -> dict[str, Any]:
 
     ``transcribing``/``extracting`` are left alone: those statuses mean a job is running, and a run
     advances the meeting itself even if Redis loses its key. Re-driving one would race that run
-    and dispatch twice. A meeting stays stuck only if Redis and the running worker are both lost
-    mid-job (#22)."""
+    and dispatch twice. A run that ended without saying so (Redis and the worker both lost mid-job, or
+    arq's job timeout) leaves its meeting stuck there; ``relay meeting retry --force`` is for a person
+    who knows the run is dead (#22)."""
     services: Services = ctx["services"]
     async with services.db.session() as session:
         rows = (
@@ -130,7 +131,7 @@ async def requeue_stale_meetings(ctx: dict[str, Any]) -> dict[str, Any]:
         ).all()
     requeued = []
     for meeting_id, transcript_path in rows:
-        job = "extract_meeting" if transcript_path else "transcribe_meeting"
+        job = next_meeting_job(transcript_path)
         if await enqueue_meeting_job(ctx["redis"], job, meeting_id):
             log.warning("meeting.requeued", meeting_id=meeting_id, job=job)
             requeued.append(meeting_id)
