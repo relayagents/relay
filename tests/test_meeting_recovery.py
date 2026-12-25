@@ -430,18 +430,43 @@ async def test_a_transcription_over_the_time_limit_fails_the_meeting(
     monkeypatch.setattr(ingest_worker, "JOB_TIMEOUT_S", LIMIT_MARGIN_S + 0.05)
     await _audio_meeting(services, tmp_path, "mtg_long", "queued")
     queue = ArqLikeQueue(default_queue=INGEST_QUEUE)
+    ctx = {"db": services.db, "transcriber": CountingTranscriber(too_slow), "redis": queue}
 
     with pytest.raises(TimeoutError):
-        await transcribe_meeting(
-            {"db": services.db, "transcriber": CountingTranscriber(too_slow), "redis": queue},
-            "mtg_long",
-        )
+        await transcribe_meeting(ctx, "mtg_long")
 
     async with services.db.session() as session:
         meeting = await session.get(MeetingRow, "mtg_long")
         assert meeting is not None
         assert (meeting.status, queue.jobs) == ("failed", [])
         assert "time limit" in (meeting.error or "")
+
+    # Its thread works on, so the process has to end. arq calls this once the job is recorded.
+    exits: list[int] = []
+    monkeypatch.setattr(ingest_worker.os, "_exit", exits.append)
+    after_job_end = vars(ingest_worker.WorkerSettings)["after_job_end"]
+    await after_job_end({**ctx, "out_of_time": False})
+    assert exits == []
+    await after_job_end(ctx)
+    assert exits == [1]
+
+
+async def test_the_ingest_worker_stays_up_after_an_ordinary_failure(
+    services: Services, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def broken() -> None:
+        raise RuntimeError("unreadable audio")
+
+    exits: list[int] = []
+    monkeypatch.setattr(ingest_worker.os, "_exit", exits.append)
+    await _audio_meeting(services, tmp_path, "mtg_bad", "queued")
+    ctx = {"db": services.db, "transcriber": CountingTranscriber(broken), "redis": ArqLikeQueue()}
+
+    with pytest.raises(RuntimeError):
+        await transcribe_meeting(ctx, "mtg_bad")
+    await vars(ingest_worker.WorkerSettings)["after_job_end"](ctx)
+
+    assert exits == []
 
 
 async def test_an_extraction_over_the_time_limit_fails_the_meeting(
@@ -470,6 +495,23 @@ async def test_an_extraction_over_the_time_limit_fails_the_meeting(
         assert meeting is not None
         assert meeting.status == "failed" and "time limit" in (meeting.error or "")
         assert not await EventStore(session).query(thread_id="mtg_deep")
+
+
+async def test_loading_the_transcript_counts_toward_the_time_limit(
+    services: Services, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def too_slow(*_: object) -> None:
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(jobs, "JOB_TIMEOUT_S", LIMIT_MARGIN_S + 0.05)
+    monkeypatch.setattr(jobs, "_load_transcript", too_slow)
+    await _add_meeting(services, "mtg_load", "queued", transcript_path="/t.json")
+
+    with pytest.raises(TimeoutError, match="time limit"):
+        async with asyncio.timeout(5):
+            await extract_meeting({"services": services}, "mtg_load")
+
+    assert await _status(services, "mtg_load") == "failed"
 
 
 async def test_a_timeout_from_inside_a_job_keeps_its_own_message() -> None:

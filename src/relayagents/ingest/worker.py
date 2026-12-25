@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import socket
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -88,6 +90,7 @@ async def transcribe_meeting(ctx: dict[str, Any], meeting_id: str) -> str:
         out.write_text(transcript.model_dump_json())
         owned = await _finish(db, meeting_id, transcript_path=str(out), status="queued")
     except Exception as exc:
+        ctx["out_of_time"] = isinstance(exc, TimeoutError)
         await _finish(db, meeting_id, status="failed", error=f"{type(exc).__name__}: {exc}")
         raise
     if not owned:
@@ -155,10 +158,21 @@ async def shutdown(ctx: dict[str, Any]) -> None:
     await ctx["db"].dispose()
 
 
+async def restart_if_out_of_time(ctx: dict[str, Any]) -> None:
+    """A transcription runs in a thread, and nothing can stop a thread. One that ran out of time
+    would work on beside every later one, so end the process; compose starts a new one. arq calls
+    this after it has recorded the job."""
+    if ctx.get("out_of_time"):
+        log.warning("ingest.restarting", reason="a transcription ran out of time")
+        sys.stdout.flush()
+        os._exit(1)
+
+
 class WorkerSettings:
     functions = [transcribe_meeting]
     on_startup = startup
     on_shutdown = shutdown
+    after_job_end = restart_if_out_of_time
     redis_settings = RedisSettings.from_dsn(get_settings().redis_url)
     queue_name = INGEST_QUEUE
     job_serializer = job_serializer

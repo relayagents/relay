@@ -49,8 +49,8 @@ async def extract_meeting(ctx: dict[str, Any], meeting_id: str) -> dict[str, Any
             log.warning("meeting.extract_skipped", meeting_id=meeting_id, status=meeting.status)
             return {"meeting_id": meeting_id, "skipped": meeting.status}
     try:
-        transcript = await _load_transcript(services, meeting_id)
         async with time_limit(JOB_TIMEOUT_S), services.db.session() as session:
+            transcript = await _load_transcript(services, meeting_id)
             store = EventStore(session)
             existing = await store.query(
                 types=["transcript.segment"], thread_id=meeting_id, limit=1

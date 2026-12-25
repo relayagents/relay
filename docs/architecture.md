@@ -50,7 +50,7 @@ cli/         `relay` (typer) and the HTTP client
 
 The answer says whether the job was queued (`enqueued`). It is not when Redis is down, or when the queue still holds the meeting's previous job. The meeting is then `queued` anyway, and the hourly sweep adds the job.
 
-A run over its time limit (two hours to transcribe, 30 minutes to extract) fails with that as the error. Transcribing on a small CPU node takes a little less time than the recording is long, so a recording of much more than two hours needs a smaller model or a GPU worker. Restart `relay-ingest` before you retry one: the abandoned transcription keeps using the CPU until then.
+A run over its time limit (two hours to transcribe, 30 minutes to extract) fails with that as the error. Transcribing on a small CPU node takes a little less time than the recording is long, so a recording of much more than two hours needs a smaller model or a GPU worker. `relay-ingest` restarts itself after such a run, because nothing else can stop the abandoned transcription.
 
 A failed extraction leaves nothing in the event log, because it writes all its events in one transaction, so a retry does not duplicate segments, decisions, or items. Slack messages cannot be taken back: if the failed run had already posted the summary or sent DMs, the retry sends them again, with new ids. The ids in the first messages do not exist.
 
