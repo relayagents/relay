@@ -51,6 +51,8 @@ class NullQueue:
     async def enqueue_job(self, *args: Any, **kwargs: Any) -> object:
         return object()
 
+    delete = enqueue_job
+
 
 async def _audio_meeting(services: Services, tmp_path: Path, meeting_id: str) -> None:
     audio = tmp_path / meeting_id / "audio.wav"

@@ -10,6 +10,7 @@ import json
 from typing import Any
 
 from arq.connections import ArqRedis, RedisSettings, create_pool
+from arq.constants import result_key_prefix
 
 
 def job_serializer(data: Any) -> bytes:
@@ -38,14 +39,18 @@ MEETING_JOBS = ("transcribe_meeting", "extract_meeting")
 async def enqueue_meeting_job(redis: ArqRedis, function: str, meeting_id: str) -> bool:
     """Enqueue a meeting's next job under a fixed id, ``<function>:<meeting_id>``.
 
-    arq treats ``_job_id`` as unique: while that job is queued, running, or holding its result,
-    the enqueue is a no-op. That makes this safe to call from the upload route, the ingest worker,
-    and the stale-meeting sweeper at once. Returns False when arq already held the job.
+    arq treats ``_job_id`` as unique: while that job is queued or running, the enqueue is a no-op.
+    That makes this safe to call from the upload route, the ingest worker, and the stale-meeting
+    sweeper at once. Returns False when arq already held the job.
+
+    arq also refuses the id for an hour after the job ends, while it keeps the job's result. Nobody
+    reads a meeting job's result, and it would block a retry, so it is dropped first. arq writes it
+    in the transaction that removes the job, so a live job never has one.
     """
     if function not in MEETING_JOBS:
         raise ValueError(f"not a meeting job: {function}")
     queue = INGEST_QUEUE if function == "transcribe_meeting" else WORKER_QUEUE
-    job = await redis.enqueue_job(
-        function, meeting_id, _job_id=f"{function}:{meeting_id}", _queue_name=queue
-    )
+    job_id = f"{function}:{meeting_id}"
+    await redis.delete(result_key_prefix + job_id)
+    job = await redis.enqueue_job(function, meeting_id, _job_id=job_id, _queue_name=queue)
     return job is not None

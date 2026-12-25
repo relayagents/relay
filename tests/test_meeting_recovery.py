@@ -8,6 +8,7 @@ from typing import Any
 
 import httpx
 import pytest
+from arq.constants import result_key_prefix
 
 from relayagents.core.models import MeetingRow
 from relayagents.core.queue import INGEST_QUEUE, WORKER_QUEUE
@@ -25,7 +26,8 @@ class ArqLikeQueue:
     means the pool's default queue, which inside a worker is that worker's own queue."""
 
     def __init__(self, held: set[str] | None = None, default_queue: str = WORKER_QUEUE) -> None:
-        self.held = set(held or ())
+        self.held = set(held or ())  # queued or running
+        self.results: set[str] = set()  # finished; arq keeps the result for an hour
         self.default_queue = default_queue
         self.jobs: list[tuple[str, tuple[Any, ...], str | None, str | None]] = []
 
@@ -37,12 +39,22 @@ class ArqLikeQueue:
         _queue_name: str | None = None,
         **_: Any,
     ) -> object | None:
-        if _job_id is not None and _job_id in self.held:
+        if _job_id is not None and (
+            _job_id in self.held or f"{result_key_prefix}{_job_id}" in self.results
+        ):
             return None
         if _job_id is not None:
             self.held.add(_job_id)
         self.jobs.append((function, args, _job_id, _queue_name or self.default_queue))
         return object()
+
+    async def delete(self, *keys: str) -> None:
+        self.results.difference_update(keys)
+
+    def finish(self, job_id: str) -> None:
+        """The job ended, by returning or by raising."""
+        self.held.discard(job_id)
+        self.results.add(f"{result_key_prefix}{job_id}")
 
 
 async def _add_meeting(
@@ -107,6 +119,18 @@ async def test_sweeper_leaves_meetings_whose_job_arq_still_holds(services: Servi
 
     assert [j[0:2] for j in queue.jobs] == [("extract_meeting", ("mtg_lost",))]
     assert result["requeued"] == ["mtg_lost"]
+
+
+async def test_a_kept_result_does_not_block_a_queued_meeting(services: Services) -> None:
+    """arq keeps a finished job's result under the job's id for an hour, and ``enqueue_job`` is a
+    no-op until it expires. A ``queued`` meeting whose job has ended still needs a new one."""
+    await _add_meeting(services, "mtg_again", "queued", transcript_path="/t.json")
+    queue = ArqLikeQueue(held={"extract_meeting:mtg_again"})
+    queue.finish("extract_meeting:mtg_again")
+
+    result = await requeue_stale_meetings({"services": services, "redis": queue})
+
+    assert result["requeued"] == ["mtg_again"] and len(queue.jobs) == 1
 
 
 async def test_upload_enqueues_under_the_id_the_sweeper_uses(
@@ -210,6 +234,8 @@ async def test_failed_handoff_leaves_the_meeting_for_the_sweeper(
     class DownQueue:
         async def enqueue_job(self, *args: Any, **kwargs: Any) -> None:
             raise ConnectionError("redis unavailable")
+
+        delete = enqueue_job
 
     audio = tmp_path / "mtg_handoff" / "audio.wav"
     audio.parent.mkdir()
