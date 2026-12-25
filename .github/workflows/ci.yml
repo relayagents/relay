@@ -37,7 +37,8 @@ jobs:
       - name: Test transactions, approvals, replay and pgvector on migrated databases
         env:
           RELAY_TEST_POSTGRES_URL: postgresql+asyncpg://relay:relay@localhost:5432/relay
-        run: uv run --frozen pytest -q tests/test_postgres.py
+        # every test file that reads the test database, so a new one needs no edit here
+        run: uv run --frozen pytest -q $(grep -l RELAY_TEST_POSTGRES_URL tests/test_*.py)
 
   images:
     runs-on: ubuntu-latest
