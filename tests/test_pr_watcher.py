@@ -18,7 +18,14 @@ from sqlalchemy import update
 from structlog.testing import capture_logs
 
 from relayagents.connectors.github.watcher import RateLimitError
-from relayagents.core.events import Actor, Event, OverlapDetected, PullSnapshot, StandupPosted
+from relayagents.core.events import (
+    Actor,
+    DigestPosted,
+    Event,
+    OverlapDetected,
+    PullSnapshot,
+    StandupPosted,
+)
 from relayagents.core.models import OverlapRow, PullCursorRow, PullRequestRow, UserRow
 from relayagents.core.projections import open_pulls, rebuild
 from relayagents.core.protocols import PullRequest, RepositoryChanges
@@ -302,7 +309,8 @@ async def test_events_name_the_login_and_reading_finds_the_person(services, memb
     assert (await shipped())[0] == "• org/project#1 Fix 1 (linus)"
 
 
-async def test_the_digest_shows_a_pull_request_once(services, members) -> None:
+@pytest.mark.parametrize("opened", ["within the window", "before it"])
+async def test_the_digest_shows_a_pull_request_once(services, members, opened: str) -> None:
     """A standup said it was open, or merged. What happened since then counts."""
     await poll(services, Host(), REPO, now=START)
     await poll(services, Host(pull(1, "ada-gh", "a"), pull(2, "ada-gh", "b")), REPO, now=minute(1))
@@ -321,9 +329,30 @@ async def test_the_digest_shows_a_pull_request_once(services, members) -> None:
             event = Event.new(posted, actor=Actor.human("ada"), source="api", ts=minute(n))
             await EventStore(session).append(event)
             await session.commit()
-    await post_digest(services, now=minute(30))
+    a_day = timedelta(hours=24)
+    window_end = minute(1) + a_day + timedelta(seconds=0 if opened == "within the window" else 1)
+    await post_digest(services, now=window_end)
     text = services.chat.posts[-1]["text"]
     assert [x for x in text.splitlines() if x.startswith("•")] == ["• org/project#1 Fix 1 (ada)"]
+
+
+async def test_the_digest_corrects_a_standup_posted_long_after_it_was_drafted(
+    services, members
+) -> None:
+    await poll(services, Host(), REPO, now=START)
+    await poll(services, Host(pull(1, "ada-gh", "a")), REPO, now=minute(1))
+    said = await standup(services, "ada", minute(2))
+    await poll(services, Host(closed(1, "ada-gh", 3, merged=True)), REPO, now=minute(3))
+    posted = StandupPosted(
+        user_id="ada", mode="draft", doing=said.doing, cited_event_ids=said.cited_event_ids
+    )
+    async with services.db.session() as session:
+        event = Event.new(posted, actor=Actor.human("ada"), source="api", ts=minute(5))
+        await EventStore(session).append(event)
+        await session.commit()
+    digest = await post_digest(services, now=minute(4) + timedelta(hours=24))
+    assert said.doing and isinstance(digest.payload, DigestPosted)
+    assert digest.payload.quiet  # the digest before this one said it was merged
 
 
 async def test_a_login_two_members_claim_belongs_to_nobody(services, members) -> None:
@@ -575,26 +604,36 @@ async def test_patterns_too_slow_to_match_do_not_stop_the_repository(
 
 
 class FakeRedis:
-    """The few commands the watcher uses, on a clock the test moves."""
+    """The few commands the watcher uses, on a clock the test moves. Others run while one waits."""
 
     def __init__(self) -> None:
         self.now = 0.0
         self.data: dict[str, tuple[int, float]] = {}
         self.queued: list[str] = []
 
+    def _there(self, key: str) -> bool:
+        return self.data.get(key, (0, 0.0))[1] > self.now
+
     async def exists(self, key: str) -> int:
-        return int(self.data.get(key, (0, 0.0))[1] > self.now)
+        await asyncio.sleep(0)
+        return int(self._there(key))
 
     async def incr(self, key: str) -> int:
-        value = self.data[key][0] + 1 if await self.exists(key) else 1
+        await asyncio.sleep(0)
+        value = self.data[key][0] + 1 if self._there(key) else 1
         self.data[key] = (value, float("inf"))
         return value
 
     async def expire(self, key: str, seconds: int) -> None:
+        await asyncio.sleep(0)
         self.data[key] = (self.data[key][0], self.now + seconds)
 
-    async def set(self, key: str, value: int, *, ex: int) -> None:
+    async def set(self, key: str, value: int, *, ex: int, nx: bool = False) -> bool | None:
+        await asyncio.sleep(0)
+        if nx and self._there(key):
+            return None
         self.data[key] = (value, self.now + ex)
+        return True
 
     async def enqueue_job(self, name: str, repo: str, *, _job_id: str, _queue_name: str) -> None:
         assert (name, _job_id, _queue_name) == ("poll_repository", f"watch:{repo}", "arq:queue")

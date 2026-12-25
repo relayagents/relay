@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 
 from relayagents.connectors.slack.chat import plain
@@ -24,7 +24,12 @@ from relayagents.core.indexing import index_later
 from relayagents.core.store import EventStore
 from relayagents.core.suggestions import resolve_identities
 from relayagents.tools.context import Services
-from relayagents.workers.standup import pull_line, reports_closed_as_done, superseded_openings
+from relayagents.workers.standup import (
+    PULL_TYPES,
+    pull_line,
+    reports_closed_as_done,
+    superseded_openings,
+)
 
 DIGEST_ACTOR = Actor.system("relay.digest")
 
@@ -35,11 +40,13 @@ def build_digest(
     window_start: datetime,
     window_end: datetime,
     people: Mapping[str, str] | None = None,
+    pulls_before: Sequence[Event] = (),
 ) -> DigestPosted:
-    """``people`` maps the GitHub logins of pull request authors to Relay users."""
+    """``people`` maps the GitHub logins of pull request authors to Relay users. ``pulls_before``
+    is what happened to pull requests before the window: a standup in it may call one open."""
     shipped, in_progress, blockers, needed, cited = [], [], [], [], []
     closed_reports = reports_closed_as_done(events)  # already under Shipped, as their closure
-    shown: set[str] = superseded_openings(events)  # omit obsolete Doing lines too
+    shown = superseded_openings([*pulls_before, *events])  # omit obsolete Doing lines too
     standups: list[StandupPosted] = []
     for e in events:
         p = e.payload
@@ -134,7 +141,13 @@ async def post_digest(services: Services, *, hours: int = 24, now: datetime | No
         events = [e for e in events if not e.type.startswith("tool.") and e.type != "digest.posted"]
         logins = {e.payload.author for e in events if isinstance(e.payload, PullMerged)}
         people, _ = await resolve_identities(session, logins)
-        digest = build_digest(events, window_start=start, window_end=now, people=people)
+        # A standup looks back a day, and may be posted half a day after it was drafted.
+        before = await store.query(
+            types=PULL_TYPES, since=start - timedelta(days=2), until=start, limit=5000
+        )
+        digest = build_digest(
+            events, window_start=start, window_end=now, people=people, pulls_before=before
+        )
         text = render_digest(digest)
         if services.chat is not None and services.settings.slack_team_channel:
             try:

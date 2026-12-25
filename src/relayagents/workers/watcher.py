@@ -121,11 +121,11 @@ async def poll_repository(ctx: dict[str, Any], repo: str) -> None:
 
 async def pause(redis: Any, asked_s: float) -> None:
     """Stop polling for as long as GitHub asked, and longer each time a limit follows a limit."""
-    if await redis.exists(PAUSED):
+    if not await redis.set(PAUSED, 1, ex=MAX_PAUSE_S, nx=True):
         return  # another repository's poll ran into the same limit
     limits = await redis.incr(LIMITS_IN_A_ROW)
     seconds = ceil(min(max(asked_s, MIN_PAUSE_S * 2 ** (limits - 1)), MAX_PAUSE_S))
-    await redis.set(PAUSED, 1, ex=seconds)
+    await redis.expire(PAUSED, seconds)
     await redis.expire(LIMITS_IN_A_ROW, 2 * seconds)
     log.warning("watcher.rate_limited", seconds=seconds)
 
