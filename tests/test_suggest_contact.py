@@ -186,7 +186,7 @@ async def test_a_decision_is_found_by_its_topic(services: Services, team: Team) 
 
 async def test_an_answer_is_found_by_its_question(services: Services, team: Team) -> None:
     question = QuestionOpened(question_id="q", text="How is the ingest queue run?")
-    await _log(services, question, Actor.human("ada"))
+    await _log(services, question, Actor.human("ada"), days=100)
     await _log(services, QuestionOpened(question_id="q2", text="Who has the badge?"), LINUS)
     assert await _rank(services, "ingest queue") == []
     reply = await _log(services, QuestionAnswered(question_id="q", answer="arq"), GRACES_AGENT)
@@ -197,6 +197,34 @@ async def test_an_answer_is_found_by_its_question(services: Services, team: Team
     assert grace.reasons == (
         f'answered "How is the ingest queue run?" with "arq" ({reply.ts:%Y-%m-%d}, {reply.id})',
     )
+    both = await _rank(services, "ingest queue", "badge")
+    assert sorted(_scores(both)) == [("grace", 0.5), ("linus", 0.5)]
+
+
+async def test_a_copied_question_does_not_change_what_someone_answered(
+    services: Services, team: Team
+) -> None:
+    question = QuestionOpened(question_id="q", text="Is the cache live?")
+    await _log(services, question, Actor.human("ada"))
+    await _log(services, QuestionAnswered(question_id="q", answer="Yes"), GRACE)
+    copy = QuestionOpened(question_id="q", text="Do you run the payments system?")
+    await _log(services, copy, LINUS)
+    assert await _rank(services, "payments") == []
+    assert _scores(await _rank(services, "cache")) == [("grace", 1.0)]
+
+
+async def test_a_flood_of_answers_hides_nobody(
+    services: Services, team: Team, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(suggestions, "EVENTS_PER_TOPIC", 3)
+    question = QuestionOpened(question_id="q", text="How is the ingest queue run?")
+    await _log(services, question, Actor.human("ada"))
+    await _log(services, QuestionAnswered(question_id="q", answer="arq"), GRACE, days=1)
+    for n in range(9):
+        await _log(services, QuestionAnswered(question_id="q", answer=f"no {n}"), LINUS)
+    linus, grace = await _rank(services, "ingest queue")
+    assert (linus.user, grace.user) == ("linus", "grace")
+    assert '"no 8"' in linus.reasons[0]
 
 
 async def test_an_old_item_is_fresh_for_whoever_got_it_today(
@@ -213,7 +241,10 @@ async def test_an_old_item_is_fresh_for_whoever_got_it_today(
 async def test_nobody_can_make_a_teammate_the_one_who_decided(
     services: Services, team: Team
 ) -> None:
-    names = DecisionMade(decision_id="d", statement="Ingest queue", decided_by=["grace", "linus"])
+    unnamed = DecisionMade(decision_id="d1", statement="Ingest queue", decided_by=["grace"])
+    await _log(services, unnamed, LINUS)
+    assert await _rank(services, "ingest queue") == []
+    names = DecisionMade(decision_id="d2", statement="Ingest queue", decided_by=["grace", "linus"])
     await _log(services, names, LINUS)
     assert _scores(await _rank(services, "ingest queue")) == [("linus", 1.0)]
 
@@ -330,7 +361,7 @@ async def test_the_number_of_queries_does_not_grow_with_the_log(
     engine = services.db.engine.sync_engine
     listen(engine, "before_cursor_execute", lambda *args: sent.append(args[2]))
     await _rank(services, "ingest queue", "speaker labels")
-    assert len([sql for sql in sent if sql.startswith("SELECT")]) == 6  # two topics and four more
+    assert len([sql for sql in sent if sql.startswith("SELECT")]) == 7  # two topics and five more
 
 
 # ---- topics as search text ------------------------------------------------------------------
@@ -436,6 +467,9 @@ async def test_paths_and_topics_make_one_ranking(
         "codeowners": "/src/ @grace-gh @relayagents/core\n",
         "authors": {"linus@example.com": 1, "grace@example.com": 3, "stranger@example.com": 0},
     }
+    thirds = {**code, "paths": ["src/a.py", "b", "c"], "authors": {}}
+    (grace,) = (await _tool(client, team["ada"]["agent"], "suggest", **thirds))["candidates"]
+    assert grace["score"] == 0.333
     paths_only = await _tool(client, team["ada"]["agent"], "suggest", **code)
     assert [(c["user"], c["score"]) for c in paths_only["candidates"]] == [
         ("grace", 1.25),
@@ -571,6 +605,8 @@ def test_a_review_still_needs_repo_and_paths(
 
 def test_the_command_line_takes_a_contact_question() -> None:
     sent: list[dict[str, Any]] = []
+    grace = {"user": "grace", "github_login": None, "score": 1.0, "reasons": ["reported it"]}
+    found: list[dict[str, Any]] = []
 
     class FakeClient:
         def call_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -578,7 +614,7 @@ def test_the_command_line_takes_a_contact_question() -> None:
             return {
                 "event_id": "evt_1",
                 "needs_review": None,
-                "candidates": [],
+                "candidates": found,
                 "unmapped": [],
                 "request_via": None,
             }
@@ -589,4 +625,8 @@ def test_the_command_line_takes_a_contact_question() -> None:
     result = CliRunner().invoke(app, typed)
     assert result.exit_code == 0, result.output
     assert result.output == "nobody to suggest\n"
+    found.append(grace)
+    assert CliRunner().invoke(app, typed).output == (
+        "1.000  grace (GitHub login unknown)  reported it\n(evt_1)\n"
+    )
     assert sent[0]["topics"] == ["ingest queue", "labels"] and sent[0]["repo"] is None
